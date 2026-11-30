@@ -190,6 +190,9 @@ async def generate_image(
 
     Raises RuntimeError on API failure.
     """
+    if source_image_url:
+        from app.sse.infrastructure.r2_storage import refresh_stored_url
+        source_image_url = refresh_stored_url(source_image_url) or source_image_url
     if negative_prompt:
         prompt = f"{prompt}. Strictly avoid depicting any of: {negative_prompt}."
     key = _get_api_key()
@@ -278,6 +281,9 @@ async def generate_video(
     ``request_extras`` merges into the JSON body (e.g. undocumented motion knobs).
     Unknown keys may cause 400 — callers should treat failures as optional features.
     """
+    if source_image_url:
+        from app.sse.infrastructure.r2_storage import refresh_stored_url
+        source_image_url = refresh_stored_url(source_image_url) or source_image_url
     key = _get_api_key()
     if not key:
         raise RuntimeError("XAI_API_KEY not set — cannot call Grok Video")

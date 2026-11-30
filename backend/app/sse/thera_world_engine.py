@@ -1797,7 +1797,11 @@ async def get_user_sse_status(user_id: str, db_pool) -> dict:
                     "SELECT archetype_hint, archetype_image_url, character_visual "
                     "FROM sse_identity_forge WHERE user_id=$1 OR user_id=(SELECT hardware_id FROM users WHERE username=$1 LIMIT 1)", user_id)
                 if forge:
-                    status["forge"] = dict(forge)
+                    forge_row = dict(forge)
+                    if forge_row.get("archetype_image_url"):
+                        from app.sse.infrastructure.r2_storage import refresh_stored_url
+                        forge_row["archetype_image_url"] = refresh_stored_url(forge_row["archetype_image_url"])
+                    status["forge"] = forge_row
             except Exception as _forge_err:
                 logger.warning("get_user_sse_status forge query failed: %s", _forge_err)
     except Exception as e:

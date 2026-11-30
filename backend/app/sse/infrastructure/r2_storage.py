@@ -155,3 +155,20 @@ def presigned_url(key: str, expires_in: int = 86400) -> Optional[str]:
     return client.generate_presigned_url(
         "get_object", Params={"Bucket": _R2_BUCKET, "Key": key}, ExpiresIn=expires_in,
     )
+
+
+def refresh_stored_url(url: Optional[str]) -> Optional[str]:
+    """Re-sign a stored 24h R2 link. Public and unsigned URLs stay as they are."""
+    if not url or "X-Amz-Algorithm" not in url:
+        return url
+    try:
+        from urllib.parse import unquote, urlparse
+        path = unquote(urlparse(url.split("?", 1)[0]).path.lstrip("/"))
+        bucket_prefix = f"{_R2_BUCKET}/"
+        key = path[len(bucket_prefix):] if path.startswith(bucket_prefix) else path
+        if not key:
+            return url
+        return presigned_url(key) or url
+    except Exception:
+        logger.warning("r2_storage: could not refresh a stored image link")
+        return url

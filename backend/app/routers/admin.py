@@ -6188,27 +6188,9 @@ async def sse_ble_proximity(request: Request, _user: dict = Depends(_sse_auth)):
     return await process_proximity_event(uid, nearby, request.app.state.db_pool)
 
 def _refresh_presigned(url: str | None) -> str | None:
-    """Re-sign a stale presigned R2 URL. Extracts the object key from the URL
-    path and generates a fresh 24h signature. Returns the original URL unchanged
-    if R2 is not configured or the URL is not an R2 presigned URL."""
-    if not url:
-        return url
-    try:
-        from app.sse.infrastructure.r2_storage import presigned_url as _presign, _R2_BUCKET
-        from urllib.parse import urlparse, unquote
-        parsed = urlparse(url.split("?")[0])
-        path = unquote(parsed.path.lstrip("/"))
-        bucket_prefix = f"{_R2_BUCKET}/"
-        if path.startswith(bucket_prefix):
-            key = path[len(bucket_prefix):]
-        else:
-            key = path
-        if not key:
-            return url
-        fresh = _presign(key)
-        return fresh or url
-    except Exception:
-        return url
+    """Re-sign a stale presigned R2 URL. Public links stay unchanged."""
+    from app.sse.infrastructure.r2_storage import refresh_stored_url
+    return refresh_stored_url(url)
 
 
 @sse_client_router.get("/journey/panels")
@@ -6304,7 +6286,8 @@ async def sse_client_identity_status(request: Request, _user: dict = Depends(_ss
     async with request.app.state.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT archetype_hint, archetype_image_url, status FROM sse_identity_forge WHERE user_id = ANY($1) LIMIT 1", ids)
     completed = bool(row and row["status"] == "complete")
-    return {"completed": completed, "archetype_hint": row["archetype_hint"] if row else None, "archetype_image_url": row["archetype_image_url"] if row else None}
+    image = _refresh_presigned(row["archetype_image_url"]) if row else None
+    return {"completed": completed, "archetype_hint": row["archetype_hint"] if row else None, "archetype_image_url": image}
 
 
 @sse_client_router.post("/identity/reset")
@@ -6482,7 +6465,8 @@ async def sse_client_recap(request: Request, _user: dict = Depends(_sse_auth)):
             pcnt = await conn.fetchval("SELECT count(*) FROM sse_panel_log WHERE user_id = ANY($1)", ids)
             if j:
                 result["journey"] = {"biome": j["current_biome"], "phase": j["dominant_character"], "panel_count": pcnt or 0,
-                                     "archetype_hint": (idf["archetype_hint"] if idf else None), "archetype_image_url": (idf["archetype_image_url"] if idf else None)}
+                                     "archetype_hint": (idf["archetype_hint"] if idf else None),
+                                     "archetype_image_url": _refresh_presigned(idf["archetype_image_url"]) if idf else None}
             quests = await conn.fetch("SELECT quest_id::text, goal, started_at FROM sse_quests WHERE user_id = ANY($1) AND status='active' ORDER BY started_at DESC LIMIT 3", ids)
             for q in quests:
                 days = (datetime.now(timezone.utc) - q["started_at"]).days if q["started_at"] else 0
@@ -7117,7 +7101,13 @@ async def sse_monitor_users_summary(request: Request):
                    (SELECT count(*) FROM sse_missions m WHERE m.user_id=j.user_id AND m.status='active') as active_missions
             FROM sse_user_journeys j LEFT JOIN sse_identity_forge f ON (f.user_id = j.user_id OR f.user_id = (SELECT hardware_id FROM users WHERE username = j.user_id LIMIT 1))
             ORDER BY j.last_panel_at DESC NULLS LAST""")
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        item = dict(r)
+        if item.get("archetype_image_url"):
+            item["archetype_image_url"] = _refresh_presigned(item["archetype_image_url"])
+        out.append(item)
+    return out
 
 
 @sse_router.post("/thera-world/preview")

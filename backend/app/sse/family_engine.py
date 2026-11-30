@@ -102,7 +102,14 @@ async def get_family_constellation(family_id: str, db_pool) -> dict:
             "LEFT JOIN sse_identity_forge f ON (f.user_id = fm.user_id OR "
             "  f.user_id = (SELECT hardware_id FROM users WHERE username = fm.user_id LIMIT 1)) "
             "WHERE fm.family_id = $1 ORDER BY fm.added_at", family_id)
-    return {"family_id": family_id, "members": [dict(m) for m in members]}
+    from app.sse.infrastructure.r2_storage import refresh_stored_url
+    roster = []
+    for m in members:
+        item = dict(m)
+        if item.get("archetype_image_url"):
+            item["archetype_image_url"] = refresh_stored_url(item["archetype_image_url"])
+        roster.append(item)
+    return {"family_id": family_id, "members": roster}
 
 
 # ── 4. get_family_for_user ────────────────────────────────────────────
@@ -387,12 +394,16 @@ async def get_minor_parent_view(parent_id: str, child_id: str, db_pool) -> dict:
             child_fm["family_id"],
             json.dumps({"accessor": parent_id, "target": child_id}))
 
+    from app.sse.infrastructure.r2_storage import refresh_stored_url
+    archetype = dict(forge) if forge else None
+    if archetype and archetype.get("archetype_image_url"):
+        archetype["archetype_image_url"] = refresh_stored_url(archetype["archetype_image_url"])
     return {
         "biome": journey["current_biome"] if journey else None,
         "panels_generated": journey["panels_generated"] if journey else 0,
-        "archetype": dict(forge) if forge else None,
+        "archetype": archetype,
         "quests": [dict(q) for q in quests],
-        "panel_thumbnails": [{"url": p["r2_url"], "date": str(p["generated_at"])} for p in panels],
+        "panel_thumbnails": [{"url": refresh_stored_url(p["r2_url"]) or p["r2_url"], "date": str(p["generated_at"])} for p in panels],
         "show_narratives": show_narratives,
         "age_tier": tier,
     }

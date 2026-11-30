@@ -37,7 +37,8 @@ async def get_archetype_ref(user_id: str, db_pool) -> Optional[str]:
                 "generation will proceed with prompt-only (reduced consistency)",
                 user_id)
             return None
-        return url
+        from app.sse.infrastructure.r2_storage import refresh_stored_url
+        return refresh_stored_url(url) or url
     except Exception as e:
         logger.warning("[ARCHETYPE] Failed to resolve archetype for user %s: %s", user_id, e)
         return None
