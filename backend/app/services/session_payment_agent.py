@@ -35,6 +35,8 @@ def _is_clone_node() -> bool:
 
 PAYMENT_WINDOW_HOURS = 72
 CANCELLATION_WINDOW_HOURS = 24
+FINAL_ATTEMPT_HOURS = 25  # last card try; cancel stays at 24h
+ATTEMPT_GRACE = timedelta(hours=1)
 MIN_FEE_CENTS = 3000  # $30 minimum
 
 # Canonical appointment time: REST/bridge writes scheduled_start; legacy rows use scheduled_at.
@@ -42,12 +44,46 @@ _APPT_TIME = "COALESCE(cs.scheduled_start, cs.scheduled_at)"
 _APPT_TIME_BARE = "COALESCE(scheduled_start, scheduled_at)"
 _NOT_CANCELLED = (
     "UPPER(cs.status) NOT IN "
-    "('CANCELLED', 'RESCHEDULED', 'CANCELLED_BY_GOOGLE', 'CANCELED')"
+    "('CANCELLED', 'RESCHEDULED', 'CANCELLED_BY_GOOGLE', 'CANCELED', 'DECLINED')"
 )
 _NOT_CANCELLED_BARE = (
     "UPPER(status) NOT IN "
-    "('CANCELLED', 'RESCHEDULED', 'CANCELLED_BY_GOOGLE', 'CANCELED')"
+    "('CANCELLED', 'RESCHEDULED', 'CANCELLED_BY_GOOGLE', 'CANCELED', 'DECLINED')"
 )
+_STRIPE_UNVERIFIED = frozenset({
+    "APIConnectionError", "APIError", "RateLimitError",
+    "AuthenticationError", "PermissionError",
+})
+
+
+def _session_data_dict(raw) -> dict:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def card_attempt_at(session_data):
+    raw = _session_data_dict(session_data).get("last_card_attempt_at") or ""
+    if not raw:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts
+
+
+def card_attempt_is_fresh(session_data, now=None) -> bool:
+    ts = card_attempt_at(session_data)
+    if ts is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return (now - ts) < ATTEMPT_GRACE
 
 
 def _format_scheduled_for_session(session: dict, tz_key: str = "client_timezone") -> str:
@@ -117,9 +153,10 @@ class SessionPaymentAgent:
             logger.warning("SessionPaymentAgent: negotiation expire skipped: %s", e)
 
         now = datetime.now(timezone.utc)
-        window_start = now
         window_end = now + timedelta(hours=PAYMENT_WINDOW_HOURS)
         cancel_deadline = now + timedelta(hours=CANCELLATION_WINDOW_HOURS)
+        final_deadline = now + timedelta(hours=FINAL_ATTEMPT_HOURS)
+        attempt_cutoff = now - ATTEMPT_GRACE
         unpaid_cancel_sessions = []
 
         async with self.db_pool.acquire() as conn:
@@ -155,7 +192,8 @@ class SessionPaymentAgent:
                       OR u.hardware_id = cs.client_id::text
                    LEFT JOIN users cu ON cu.id::text = cs.coach_id::text
                       OR cu.hardware_id = cs.coach_id::text
-                   WHERE {_APPT_TIME} BETWEEN $1 AND $2
+                   WHERE {_APPT_TIME} > $1
+                   AND {_APPT_TIME} <= $2
                    AND cs.payment_status = 'pending'
                    AND {NOT_COLLECTED_SQL}
                    AND COALESCE(cs.price_cents, 0) > 0
@@ -163,7 +201,7 @@ class SessionPaymentAgent:
                    AND COALESCE(cs.session_data->>'collect_later', '') NOT IN ('true','1','yes')
                    AND UPPER(cs.status) IN ('SCHEDULED', 'CONFIRMED', 'ACTIVE')
                    AND {_NOT_CANCELLED}""",
-                window_start, window_end,
+                final_deadline, window_end,
             )
 
             charged = 0
@@ -210,6 +248,14 @@ class SessionPaymentAgent:
                     await self._ensure_open_invoice(conn, session, charge_amount)
                     reminded += 1
 
+            attempted_this_cycle, final_unverified, final_charged = (
+                await self._final_card_attempts(
+                    conn, now, final_deadline, cancel_deadline, attempt_cutoff,
+                )
+            )
+            charged += final_charged
+            unverified_session_ids |= final_unverified
+
             # Auto-cancel unpaid sessions past the 24-hour deadline
             overdue = await conn.fetch(
                 f"""SELECT id, session_id, coach_id, client_id, client_name,
@@ -226,11 +272,15 @@ class SessionPaymentAgent:
             )
 
             for s in overdue:
-                if s["id"] in unverified_session_ids:
+                if s["id"] in unverified_session_ids or s["id"] in attempted_this_cycle:
                     logger.warning(
                         "SessionPaymentAgent: skip 24h cancel for %s — charge was not verified this cycle",
                         s.get("session_id"),
                     )
+                    continue
+                if card_attempt_is_fresh(s.get("session_data"), now):
+                    continue
+                if card_attempt_at(s.get("session_data")) is None:
                     continue
                 await conn.execute(
                     """UPDATE coaching_sessions
@@ -591,6 +641,97 @@ class SessionPaymentAgent:
                       "source": "session_payment_agent.reconcile"},
         )
 
+    async def _stamp_card_attempt(self, conn, session_id, now):
+        await conn.execute(
+            """UPDATE coaching_sessions
+                  SET session_data = COALESCE(session_data, '{}'::jsonb)
+                    || jsonb_build_object('last_card_attempt_at', $2::text),
+                      updated_at = NOW()
+                WHERE id = $1""",
+            session_id,
+            now.isoformat(),
+        )
+
+    async def _final_card_attempts(
+        self, conn, now, final_deadline, cancel_deadline, attempt_cutoff,
+    ):
+        """Card try in the hour before the 24h cancel, and once for a request
+        already inside 24h that has never been tried. No reminder, no invoice.
+        Includes pending_approval. Ignores an existing stripe_invoice_id.
+        """
+        rows = await conn.fetch(
+            f"""SELECT /* final-card-attempt */ cs.id, cs.session_id AS session_id_str,
+                      cs.coach_id, cs.client_id, cs.family_id, cs.zoom_link,
+                      cs.zoom_meeting_id, cs.scheduled_end,
+                      {_APPT_TIME} AS scheduled_at, cs.price_cents,
+                      cs.payment_status, cs.session_data,
+                      u.profile_data->>'name' as client_name,
+                      u.profile_data->>'email' as client_email,
+                      u.profile_data->>'phone' as client_phone,
+                      u.profile_data->>'timezone' as client_timezone,
+                      COALESCE(NULLIF(u.stripe_customer_id, ''),
+                               u.profile_data->>'stripe_customer_id') as stripe_customer_id,
+                      COALESCE(u.profile_data->>'default_payment_method_id', '')
+                          as client_default_pm,
+                      COALESCE(cu.profile_data->>'stripe_connect_id', '') as coach_connect_id,
+                      COALESCE(cu.profile_data->>'payment_mode', 'coach_handles')
+                          as coach_payment_mode
+               FROM coaching_sessions cs
+               LEFT JOIN users u ON u.id::text = cs.client_id::text
+                  OR u.hardware_id = cs.client_id::text
+               LEFT JOIN users cu ON cu.id::text = cs.coach_id::text
+                  OR cu.hardware_id = cs.coach_id::text
+               WHERE {_APPT_TIME} > $1
+               AND {_APPT_TIME} <= $2
+               AND cs.payment_status = 'pending'
+               AND {NOT_COLLECTED_SQL}
+               AND COALESCE(cs.price_cents, 0) > 0
+               AND COALESCE(cs.session_data->>'collect_later', '') NOT IN ('true','1','yes')
+               AND COALESCE(cs.session_data->>'late_cancel_fee', '') NOT IN ('true','1','yes')
+               AND UPPER(cs.status) IN (
+                   'SCHEDULED', 'CONFIRMED', 'ACTIVE', 'PENDING_APPROVAL'
+               )
+               AND (
+                   COALESCE(cs.session_data->>'last_card_attempt_at', '') = ''
+                   OR (
+                     cs.session_data->>'last_card_attempt_at' ~ '^[0-9]{{4}}-'
+                     AND (cs.session_data->>'last_card_attempt_at')::timestamptz < $3::timestamptz
+                   )
+               )
+               AND (
+                   {_APPT_TIME} > $4
+                   OR COALESCE(cs.session_data->>'last_card_attempt_at', '') = ''
+               )""",
+            now, final_deadline, attempt_cutoff, cancel_deadline,
+        )
+        attempted = set()
+        unverified = set()
+        charged = 0
+        for session in rows:
+            session_id = session["id"]
+            fee_cents = session["price_cents"] or 0
+            charge_amount = max(fee_cents, MIN_FEE_CENTS) if fee_cents > 0 else 0
+            if charge_amount <= 0 or not amount_within_ceiling(charge_amount):
+                unverified.add(session_id)
+                continue
+            stripe_customer = session["stripe_customer_id"]
+            if not stripe_customer:
+                await self._log_event(
+                    conn, session_id, "charge_failed", charge_amount, error="No card on file",
+                )
+                await self._stamp_card_attempt(conn, session_id, now)
+                attempted.add(session_id)
+                continue
+            success = await self._charge_card(conn, session, stripe_customer, charge_amount)
+            if success is None:
+                unverified.add(session_id)
+                continue
+            if success is True:
+                charged += 1
+            await self._stamp_card_attempt(conn, session_id, now)
+            attempted.add(session_id)
+        return attempted, unverified, charged
+
     async def _charge_card(self, conn, session, stripe_customer_id: str, amount_cents: int) -> Optional[bool]:
         """Charge client default PM; Connect destination + app fee when coach linked; receipt email.
 
@@ -614,7 +755,7 @@ class SessionPaymentAgent:
 
             if not stripe.api_key:
                 logger.warning("SessionPaymentAgent: STRIPE_SECRET_KEY not set")
-                return False
+                return None
 
             # Guard 1 — fresh DB truth (payment_status / PI id / obligation / ledger).
             state = await collection_state(conn, session_id)
@@ -883,6 +1024,12 @@ class SessionPaymentAgent:
             )
             if claimed:
                 await release_claim(conn, session_id)
+            if type(e).__name__ in _STRIPE_UNVERIFIED:
+                await self._log_event(
+                    conn, session_id, "charge_skipped", amount_cents,
+                    note=f"stripe unverified: {e}",
+                )
+                return None
             await self._log_event(conn, session_id, "charge_failed", amount_cents, error=str(e))
             self._queue_pm_blocked(session, str(e))
             try:

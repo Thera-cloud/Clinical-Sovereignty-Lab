@@ -355,6 +355,11 @@ async def test_payment_agent_overdue_notifies_unpaid_client(monkeypatch):
                 "coach_id": "audit_coach_hw",
                 "client_id": "audit_client_hw",
                 "scheduled_at": datetime.now(timezone.utc),
+                "session_data": {
+                    "last_card_attempt_at": (
+                        datetime.now(timezone.utc) - timedelta(hours=2)
+                    ).isoformat(),
+                },
             }]
         return []
 
@@ -367,3 +372,50 @@ async def test_payment_agent_overdue_notifies_unpaid_client(monkeypatch):
     assert called["kw"]["template"] == "session_cancelled_unpaid"
     assert "24-hour" in called["kw"]["sms_body"]
     assert coach_called["session"]["session_id"] == "SES_S6_UNPAID"
+
+
+def test_card_attempt_grace_is_one_hour():
+    from app.services.session_payment_agent import card_attempt_is_fresh
+
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    fresh = {"last_card_attempt_at": datetime(2026, 12, 1, 11, 10, tzinfo=timezone.utc).isoformat()}
+    stale = {"last_card_attempt_at": datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc).isoformat()}
+    assert card_attempt_is_fresh(fresh, now) is True
+    assert card_attempt_is_fresh(stale, now) is False
+    assert card_attempt_is_fresh({}, now) is False
+
+
+@pytest.mark.asyncio
+async def test_final_attempt_includes_pending_and_skips_same_pass_cancel():
+    conn = AsyncMock()
+    captured = []
+
+    async def _fetch(sql, *args):
+        captured.append(sql)
+        if "final-card-attempt" in sql:
+            return [{
+                "id": "22222222-2222-2222-2222-222222222222",
+                "session_id_str": "SES_HELD",
+                "price_cents": 10000,
+                "stripe_customer_id": "",
+                "session_data": {},
+            }]
+        return []
+
+    conn.fetch = _fetch
+    conn.execute = AsyncMock()
+    agent = SessionPaymentAgent(db_pool=_MockPool(conn), app_state=None)
+    await agent._run_one_cycle()
+
+    final_sql = [q for q in captured if "final-card-attempt" in q]
+    assert len(final_sql) == 1
+    assert "PENDING_APPROVAL" in final_sql[0]
+    assert "stripe_invoice_id" not in final_sql[0]
+    executed = " ".join(str(c.args[0]) for c in conn.execute.await_args_list if c.args)
+    assert "payment_status = 'cancelled'" not in executed
+    assert "last_card_attempt_at" in executed
+
+
+def test_cancel_sql_excludes_declined():
+    assert "DECLINED" in _NOT_CANCELLED_BARE
+    assert "DECLINED" in _NOT_CANCELLED

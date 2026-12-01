@@ -17141,6 +17141,16 @@ async def handle_client(websocket, path=None):
                                         await upsert_session_pg(db_pool, found_session)
                                     except Exception as _pg_e:
                                         print(f">>> [DECLINE] PG upsert failed (non-blocking): {_pg_e}")
+                                    # QUANTUM-CRYSTAL-ARCH: refund a charge taken before the coach accepted
+                                    try:
+                                        from app.services.session_booking_billing import refund_on_coach_cancel
+                                        _refund_outcome, _ = await refund_on_coach_cancel(
+                                            db_pool, found_session,
+                                        )
+                                        if _refund_outcome not in ("not_paid", "skipped"):
+                                            print(f">>> [DECLINE] pre-accept refund: {_refund_outcome}")
+                                    except Exception as _refund_err:
+                                        print(f">>> [DECLINE] pre-accept refund failed: {_refund_err}")
                                     try:
                                         from app.services.session_approval import (
                                             send_booking_decision_email,
