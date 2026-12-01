@@ -24,6 +24,8 @@ import 'ln_observer_iframe_stub.dart'
     if (dart.library.html) 'ln_observer_iframe_web.dart';
 import 'dojo_parent_message_stub.dart'
     if (dart.library.html) 'dojo_parent_message_web.dart';
+import 'session_assistant_float_stub.dart'
+    if (dart.library.html) 'session_assistant_float_web.dart';
 import 'shared_widgets.dart';
 import 'widgets/calendar_views.dart';
 import 'widgets/conversation_log_view.dart';
@@ -11102,6 +11104,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
           _liveObservations.value = next;
           _liveSheetRebuild?.call();
           _scrollSessionAssistantChat();
+          _pushAssistantFloat();
           if (!_liveSheetOpen) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               content: Text(reply, style: const TextStyle(color: Colors.white)),
@@ -14135,6 +14138,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     } catch (_) {}
     _assistantChatController.dispose();
     _assistantChatScrollController.dispose();
+    closeSessionAssistantFloat();
     _sessionAssistantChatCtrl.dispose();
     _sessionAssistantChatScroll.dispose();
     _dojoBackUnregister?.call();
@@ -21281,6 +21285,9 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
       TextEditingController();
   bool _sessionAssistantChatBusy = false;
   final ScrollController _sessionAssistantChatScroll = ScrollController();
+  double? _assistantCardLeft;
+  double? _assistantCardTop;
+  bool _assistantFloated = false;
 
   void _openSessionAssistant(String clientId, String sessionId) {
     if (isNativeIOS) return;
@@ -21312,6 +21319,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
       _sessionAssistantData = data;
     });
     _liveSheetRebuild?.call();
+    _pushAssistantFloat();
   }
 
   void _sendSessionAssistantChat() {
@@ -21366,6 +21374,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     }));
     _liveSheetRebuild?.call();
     _scrollSessionAssistantChat();
+    _pushAssistantFloat();
   }
 
   void _handleSessionAssistantChatResponse(Map<String, dynamic> data) {
@@ -21394,6 +21403,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     _liveObservations.value = next;
     _liveSheetRebuild?.call();
     _scrollSessionAssistantChat();
+    _pushAssistantFloat();
   }
 
   void _scrollSessionAssistantChat() {
@@ -21592,23 +21602,186 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     );
   }
 
+  void _dragAssistantCard(Offset delta, double cardWidth) {
+    final size = MediaQuery.sizeOf(context);
+    final originLeft = _assistantCardLeft ?? (size.width - cardWidth - 12);
+    final originTop = _assistantCardTop ?? 80.0;
+    var left = originLeft + delta.dx;
+    var top = originTop + delta.dy;
+    final maxLeft = size.width - cardWidth - 8;
+    if (left < 8) left = 8;
+    if (maxLeft > 8 && left > maxLeft) left = maxLeft;
+    final maxTop = size.height - 64;
+    if (top < 8) top = 8;
+    if (maxTop > 8 && top > maxTop) top = maxTop;
+    setState(() {
+      _assistantCardLeft = left;
+      _assistantCardTop = top;
+    });
+  }
+
+  Widget _positionAssistantCard({required double width, required Widget child}) {
+    final size = MediaQuery.sizeOf(context);
+    final left = _assistantCardLeft ?? (size.width - width - 12);
+    final top = _assistantCardTop ?? 80.0;
+    return Positioned(left: left, top: top, width: width, child: child);
+  }
+
+  Widget _assistantDragHeader(String title, double cardWidth) {
+    return Row(children: [
+      Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanUpdate: (d) => _dragAssistantCard(d.delta, cardWidth),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.grab,
+            child: Row(children: [
+              const Icon(Icons.drag_indicator, color: Colors.white38, size: 16),
+              const SizedBox(width: 4),
+              const Icon(Icons.psychology, color: Color(0xFF4ECDC4), size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13)),
+              ),
+            ]),
+          ),
+        ),
+      ),
+      TextButton(
+        onPressed: _floatSessionAssistant,
+        style: TextButton.styleFrom(
+          foregroundColor: const Color(0xFF4ECDC4),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: const Text('Float',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+      ),
+      GestureDetector(
+        onTap: () {
+          closeSessionAssistantFloat();
+          setState(() {
+            _sessionAssistantOpen = false;
+            _assistantFloated = false;
+          });
+        },
+        child: const Icon(Icons.close, color: Colors.grey, size: 18),
+      ),
+    ]);
+  }
+
+  void _pushAssistantFloat() {
+    if (!_assistantFloated) return;
+    final d = _sessionAssistantData;
+    final crisis = d?['crisis_perception'] is Map
+        ? Map<String, dynamic>.from(d!['crisis_perception'] as Map)
+        : <String, dynamic>{};
+    final shame = d?['shame_profile'] is Map
+        ? Map<String, dynamic>.from(d!['shame_profile'] as Map)
+        : <String, dynamic>{};
+    final pmb = d?['pmb'] is Map
+        ? Map<String, dynamic>.from(d!['pmb'] as Map)
+        : <String, dynamic>{};
+    final shameIdx = shame['index'];
+    final shameLabel =
+        shameIdx is num ? '${(shameIdx * 100).toInt()}%' : '-';
+    pushSessionAssistantFloat({
+      'clientName': (d?['client_name'] ?? 'Client').toString(),
+      'mode': _sessionAssistantMode,
+      'busy': _sessionAssistantChatBusy,
+      'crisis': (crisis['baseline'] ?? '-').toString(),
+      'shame': shameLabel,
+      'reactivity': (pmb['reactivity'] ?? '-').toString(),
+      'chat': _sessionAssistantChat
+          .map((m) => {
+                'role': (m['role'] ?? '').toString(),
+                'content': (m['content'] ?? '').toString(),
+                'memory': m['memory_used'] == true,
+              })
+          .toList(),
+    });
+  }
+
+  void _onAssistantFloatMessage(Map<String, dynamic> msg) {
+    if (!mounted) return;
+    final action = (msg['action'] ?? '').toString();
+    if (action == 'closed') {
+      setState(() => _assistantFloated = false);
+      return;
+    }
+    if (action == 'close') {
+      closeSessionAssistantFloat();
+      setState(() => _assistantFloated = false);
+      return;
+    }
+    if (action == 'mode') {
+      final mode = (msg['mode'] ?? '').toString();
+      if (mode == 'observe' || mode == 'suggest' || mode == 'challenge') {
+        setState(() => _sessionAssistantMode = mode);
+        _pushAssistantFloat();
+      }
+      return;
+    }
+    if (action == 'ask') {
+      final text = (msg['text'] ?? '').toString().trim();
+      if (text.isEmpty || _sessionAssistantChatBusy) return;
+      _sessionAssistantChatCtrl.text = text;
+      _sendSessionAssistantChat();
+    }
+  }
+
+  Future<void> _floatSessionAssistant() async {
+    if (!kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Drag the title bar to move this card.'),
+        backgroundColor: Color(0xFF1A1A2E),
+      ));
+      return;
+    }
+    final ok = await openSessionAssistantFloat(_onAssistantFloatMessage);
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Drag the title bar to move this card. This browser cannot keep a window above Zoom.'),
+        backgroundColor: Color(0xFF1A1A2E),
+      ));
+      return;
+    }
+    setState(() => _assistantFloated = true);
+    _pushAssistantFloat();
+  }
+
   Widget _buildSessionAssistantOverlay() {
     if (isNativeIOS) return const SizedBox.shrink();
     if (!_sessionAssistantOpen) return const SizedBox.shrink();
+    if (_assistantFloated) return const SizedBox.shrink();
     if (_liveSheetOpen) return const SizedBox.shrink();
     if (_sessionAssistantData == null) {
-      return Positioned(
-        right: 12,
-        top: 80,
+      return _positionAssistantCard(
         width: 280,
         child: Material(
           elevation: 12,
           color: const Color(0xFF0A0A0F),
           borderRadius: BorderRadius.circular(12),
-          child: const Padding(
-            padding: EdgeInsets.all(12),
-            child: Text('Little Nate is joining this session…',
-                style: TextStyle(color: Color(0xFF4ECDC4), fontSize: 12)),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _assistantDragHeader('Little Nate is joining…', 280),
+                const SizedBox(height: 8),
+                const Text('Little Nate is joining this session…',
+                    style: TextStyle(color: Color(0xFF4ECDC4), fontSize: 12)),
+              ],
+            ),
           ),
         ),
       );
@@ -21628,9 +21801,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
         ? List<Map<String, dynamic>>.from(d['legacy_patterns'])
         : <Map<String, dynamic>>[];
 
-    return Positioned(
-      right: 12,
-      top: 80,
+    return _positionAssistantCard(
       width: 320,
       child: Material(
         elevation: 12,
@@ -21642,28 +21813,21 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: const Color(0xFFC9A962).withOpacity(0.4)),
           ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(children: [
-                  const Icon(Icons.psychology,
-                      color: Color(0xFF4ECDC4), size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                      child: Text("Session Assistant: $clientName",
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13))),
-                  GestureDetector(
-                    onTap: () => setState(() => _sessionAssistantOpen = false),
-                    child:
-                        const Icon(Icons.close, color: Colors.grey, size: 18),
-                  ),
-                ]),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
+                child: _assistantDragHeader('Session Assistant: $clientName', 320),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 560),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                 const Divider(color: Colors.white12, height: 16),
                 Row(children: [
                   const Text("Nate Mode:",
@@ -21920,6 +22084,9 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
                 ),
               ],
             ),
+          ),
+        ),
+            ],
           ),
         ),
       ),
