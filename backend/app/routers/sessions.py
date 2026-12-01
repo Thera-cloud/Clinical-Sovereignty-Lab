@@ -973,10 +973,19 @@ async def schedule_session(
         session["collect_later"] = True
         session["collect_later_by"] = req.coach_id
 
-    # Optional: auto-create Zoom meeting if enabled and no link provided.
+    # A priced session gets its meeting only after the charge succeeds.
     zoom_error = None
     try:
-        if settings.ENABLE_ZOOM and not (req.zoom_link or "").strip():
+        from app.services.session_zoom_access import defer_zoom_until_paid
+        _defer_zoom = defer_zoom_until_paid(session)
+    except Exception:
+        _defer_zoom = False
+    if _defer_zoom:
+        session["zoom_link"] = ""
+        session["zoom_host_url"] = ""
+        session["zoom_meeting_id"] = ""
+    try:
+        if (not _defer_zoom) and settings.ENABLE_ZOOM and not (session.get("zoom_link") or "").strip():
             print(f">>> [ZOOM] Auto-create enabled for session {session_id} (coach_id={req.coach_id}, client_id={req.client_id})")
             # Compute duration from scheduled_start/end if possible
             dur_min = 50
@@ -1176,10 +1185,17 @@ async def reschedule_session(
     )
     if req.notes:
         new_session["notes"] = req.notes
+    if old.get("collect_later"):
+        new_session["collect_later"] = old.get("collect_later")
 
     zoom_error = None
     try:
-        if settings.ENABLE_ZOOM:
+        from app.services.session_zoom_access import defer_zoom_until_paid
+        _defer_zoom = defer_zoom_until_paid(new_session)
+    except Exception:
+        _defer_zoom = False
+    try:
+        if settings.ENABLE_ZOOM and not _defer_zoom:
             client = _make_zoom_client()
             start_iso = _iso_to_zoom_start(new_session["scheduled_start"]) or (
                 datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
@@ -2605,8 +2621,13 @@ async def booking_action_from_email(token: str, request: Request):
         session["approved_via"] = "email"
         session["approved_by"] = session.get("approved_by") or "email_link"
 
-        # Create Zoom meeting if the pending booking didn't get one
-        if settings.ENABLE_ZOOM and not (session.get("zoom_link") or "").strip():
+        # Create Zoom only when this booking is not waiting on a card charge.
+        from app.services.session_zoom_access import defer_zoom_until_paid
+        if (
+            settings.ENABLE_ZOOM
+            and not defer_zoom_until_paid(session)
+            and not (session.get("zoom_link") or "").strip()
+        ):
             try:
                 dur_min = 50
                 st = _parse_iso_dt(session.get("scheduled_start", ""))

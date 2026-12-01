@@ -483,7 +483,14 @@ async def _issue_session_refund(
                     )
                 except Exception:
                     pass
-        session["payment_status"] = "refunded"
+                session["payment_status"] = "refunded"
+        if db_pool:
+            try:
+                from app.services.session_zoom_access import revoke_zoom_for_session
+                async with db_pool.acquire() as conn:
+                    await revoke_zoom_for_session(conn, session, db_pool)
+            except Exception as zoom_err:
+                logger.warning("%s zoom revoke failed: %s", source, zoom_err)
         return "refunded", refund.id
     except Exception as e:
         logger.warning("%s Stripe: %s", source, e)

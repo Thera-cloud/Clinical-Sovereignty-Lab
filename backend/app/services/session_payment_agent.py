@@ -169,6 +169,16 @@ class SessionPaymentAgent:
             except Exception as e:
                 logger.warning("SessionPaymentAgent: price hydrate skipped: %s", e)
 
+            try:
+                from app.services.session_zoom_access import (
+                    revoke_zoom_for_closed,
+                    revoke_zoom_until_paid,
+                )
+                await revoke_zoom_until_paid(conn, self.db_pool)
+                await revoke_zoom_for_closed(conn, self.db_pool)
+            except Exception as e:
+                logger.warning("SessionPaymentAgent: zoom revoke skipped: %s", e)
+
             # Find sessions in the payment window that need charging
             # QUANTUM-CRYSTAL-ARCH: charge only after coach accepts (scheduled/confirmed/active)
             sessions_to_charge = await conn.fetch(
@@ -325,6 +335,12 @@ class SessionPaymentAgent:
             except Exception as e:
                 logger.warning("SessionPaymentAgent: expire-stale no_show skipped: %s", e)
 
+            try:
+                from app.services.session_zoom_access import ensure_zoom_for_paid
+                await ensure_zoom_for_paid(conn, self.db_pool)
+            except Exception as e:
+                logger.warning("SessionPaymentAgent: zoom after payment skipped: %s", e)
+
             # 48-hour session reminders (Phase 7)
             reminder_48h_start = now + timedelta(hours=47)
             reminder_48h_end = now + timedelta(hours=49)
@@ -390,6 +406,7 @@ class SessionPaymentAgent:
                           cs.scheduled_end, cs.zoom_link, cs.zoom_host_url,
                           u.profile_data->>'name' as client_name,
                           u.profile_data->>'email' as client_email,
+                          u.profile_data->>'phone' as client_phone,
                           u.profile_data->>'timezone' as client_timezone,
                           cu.profile_data->>'email' as coach_email,
                           cu.profile_data->>'name' as coach_name,
@@ -1213,6 +1230,16 @@ so it is the default.</p>
                 )
             except Exception as e:
                 logger.warning("SessionPaymentAgent: client confirmation email failed: %s", e)
+            phone = (session.get("client_phone") or "").strip()
+            join = (session.get("zoom_link") or "").strip()
+            if phone and join and hasattr(notify, "send_sms"):
+                try:
+                    await notify.send_sms(
+                        phone,
+                        f"Sanctuary: payment received. Your session is {session_date}.\nJoin Zoom: {join}",
+                    )
+                except Exception as e:
+                    logger.warning("SessionPaymentAgent: confirmation sms failed: %s", e)
 
         if coach_email:
             try:
@@ -1221,6 +1248,7 @@ so it is the default.</p>
                     f"Session Payment Confirmed — {client_name}",
                     f"""<p>Hello {coach_name},</p>
 <p>Payment received for your session with <strong>{client_name}</strong> on <strong>{coach_session_date}</strong>.</p>
+{('<p>Start the session: ' + session.get('zoom_host_url') + '</p>') if (session.get('zoom_host_url') or '').strip() else ''}
 <p>Sovereign Sanctuary</p>""",
                 )
             except Exception as e:

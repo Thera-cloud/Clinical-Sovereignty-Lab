@@ -197,6 +197,9 @@ async def mint_session_zoom(
     session: dict,
     client: Optional[ZoomClient] = None,
 ) -> Tuple[dict, bool]:
+    from app.services.session_zoom_access import defer_zoom_until_paid
+    if defer_zoom_until_paid(session):
+        return session, False
     zc = client or ZoomClient.from_env()
     mid = zoom_meeting_id_from_session(session)
     start_iso, dur_min = zoom_start_and_duration(session)

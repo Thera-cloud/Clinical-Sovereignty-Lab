@@ -15688,10 +15688,11 @@ async def handle_client(websocket, path=None):
                                     except Exception as _aa_e:
                                         print(f">>> [BOOKING] auto-accept ledger failed: {_aa_e}")
 
-                                # Auto-create Zoom meeting if enabled
+                                # QUANTUM-CRYSTAL-ARCH: Zoom only after the card succeeds
                                 try:
+                                    from app.services.session_zoom_access import defer_zoom_until_paid
                                     _zoom_enabled = os.environ.get("ENABLE_ZOOM", "").lower() in ("true", "1", "yes")
-                                    if _zoom_enabled:
+                                    if _zoom_enabled and not defer_zoom_until_paid(new_session):
                                         from app.services.zoom_client import ZoomClient
                                         zoom = ZoomClient.from_env()
                                         dur_min = 50
@@ -16609,10 +16610,11 @@ async def handle_client(websocket, path=None):
                                         break
                                 save_registry(registry)
                                 
-                                # Auto-create Zoom meeting on approval
+                                # QUANTUM-CRYSTAL-ARCH: approval does not open Zoom before payment
                                 try:
+                                    from app.services.session_zoom_access import defer_zoom_until_paid
                                     _zoom_enabled = os.environ.get("ENABLE_ZOOM", "").lower() in ("true", "1", "yes")
-                                    if _zoom_enabled:
+                                    if _zoom_enabled and not defer_zoom_until_paid(found_session):
                                         from app.services.zoom_client import ZoomClient
                                         zoom = ZoomClient.from_env()
                                         dur_min = 50
@@ -17149,6 +17151,9 @@ async def handle_client(websocket, path=None):
                                         )
                                         if _refund_outcome not in ("not_paid", "skipped"):
                                             print(f">>> [DECLINE] pre-accept refund: {_refund_outcome}")
+                                        from app.services.session_zoom_access import revoke_zoom_for_session
+                                        async with db_pool.acquire() as _zconn:
+                                            await revoke_zoom_for_session(_zconn, found_session, db_pool)
                                     except Exception as _refund_err:
                                         print(f">>> [DECLINE] pre-accept refund failed: {_refund_err}")
                                     try:

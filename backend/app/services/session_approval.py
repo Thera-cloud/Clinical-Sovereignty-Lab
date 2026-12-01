@@ -385,7 +385,8 @@ async def sync_sessions_with_pg(db_pool, sessions: List[Dict]) -> bool:
         try:
             async with db_pool.acquire() as conn:
                 rows = await conn.fetch(
-                    """SELECT session_id, status, zoom_link, zoom_meeting_id, payment_status
+                    """SELECT session_id, status, zoom_link, zoom_meeting_id,
+                              zoom_host_url, payment_status
                        FROM coaching_sessions WHERE session_id = ANY($1::text[])""",
                     ids,
                 )
@@ -400,9 +401,13 @@ async def sync_sessions_with_pg(db_pool, sessions: List[Dict]) -> bool:
         if pg_status and pg_status != str(s.get("status", "")).lower():
             s["status"] = pg_status
             changed = True
-        if row["zoom_link"] and not s.get("zoom_link"):
-            s["zoom_link"] = row["zoom_link"]
-            s["zoom_meeting_id"] = row["zoom_meeting_id"]
+        pg_zoom = row["zoom_link"] or ""
+        pg_mid = row["zoom_meeting_id"] or ""
+        pg_host = row["zoom_host_url"] or "" if "zoom_host_url" in row.keys() else (s.get("zoom_host_url") or "")
+        if pg_zoom != (s.get("zoom_link") or "") or pg_mid != (s.get("zoom_meeting_id") or ""):
+            s["zoom_link"] = pg_zoom
+            s["zoom_meeting_id"] = pg_mid
+            s["zoom_host_url"] = pg_host
             changed = True
         pg_pay = (row["payment_status"] or "") if "payment_status" in row.keys() else ""
         if pg_pay and pg_pay != str(s.get("payment_status") or ""):
