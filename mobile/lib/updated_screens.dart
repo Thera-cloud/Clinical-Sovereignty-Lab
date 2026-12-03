@@ -6944,6 +6944,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
   List<dynamic> _schedule = [];
   Map<String, dynamic>? _selectedClientBrief;
   final GlobalKey _briefKeyGlance = GlobalKey();
+  final GlobalKey _briefKeyConduct = GlobalKey();
   final GlobalKey _briefKeyReach = GlobalKey();
   final GlobalKey _briefKeyPrep = GlobalKey();
   final GlobalKey _briefKeyGrowth = GlobalKey();
@@ -9475,6 +9476,40 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
       label: Text(label,
           style: const TextStyle(color: Color(0xFFE8D5A3), fontSize: 11)),
       onPressed: () => _briefScrollTo(key),
+    );
+  }
+
+  bool _briefHasConduct(Map<String, dynamic> brief) {
+    final raw = brief['conduct_cards'];
+    if (raw is! List) return false;
+    for (final item in raw) {
+      if (item is Map && (item['text'] ?? '').toString().trim().isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Widget _briefConductCard(Map<String, dynamic> brief) {
+    final lines = <String>[];
+    final raw = brief['conduct_cards'];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final kind = (item['kind'] ?? 'card').toString().trim();
+        final text = (item['text'] ?? '').toString().trim();
+        if (text.isEmpty) continue;
+        lines.add('$kind: $text');
+      }
+    }
+    return _briefSectionCard(
+      key: _briefKeyConduct,
+      title: 'HOW NATE IS WITH THEM',
+      accent: const Color(0xFF4ECDC4),
+      child: Text(
+        lines.join('\n'),
+        style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+      ),
     );
   }
 
@@ -13016,6 +13051,8 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
             runSpacing: 6,
             children: [
               _briefJumpChip('Glance', _briefKeyGlance),
+              if (_briefHasConduct(brief))
+                _briefJumpChip('Nate', _briefKeyConduct),
               _briefJumpChip('Reach out', _briefKeyReach),
               _briefJumpChip('Prep', _briefKeyPrep),
               _briefJumpChip('Growth', _briefKeyGrowth),
@@ -13079,6 +13116,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
               ],
             ),
           ),
+          if (_briefHasConduct(brief)) _briefConductCard(brief),
           _briefSectionCard(
             key: _briefKeyReach,
             title: 'REACH OUT',

@@ -879,6 +879,17 @@ async def coach_nate_chat(
                 ctx["zoom_session_learning"] = _zl
         except Exception as _znc:
             _logger.debug("coach nate zoom context: %s", _znc)
+    if db_pool and _focus_client:
+        try:
+            from app.services.main_chat_conduct import coach_cards as _conduct_cards
+            from app.services.main_chat_conduct import coach_cards_block as _conduct_block
+
+            _cards = await _conduct_cards(db_pool, str(_focus_client))
+            if _cards:
+                ctx["conduct_cards"] = _cards
+                ctx["conduct_cards_block"] = _conduct_block(_cards)
+        except Exception as _cc_err:
+            _logger.debug("coach nate conduct cards: %s", _cc_err)
 
     service = SkyEyeChatService(db_pool)
     mode = body.mode if body.mode else "inquiry"

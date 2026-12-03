@@ -466,6 +466,7 @@ async def overlay_presession_brief(
             out["panel_prep_points"] = compose_panel_prep_points(out)
         except Exception as e:
             logger.warning("presession overlay: session_prep_points failed: %s", e)
+        await _attach_conduct_cards(db_pool, client_id, client_profile, out)
         return strip_payment_secrets(out)
     pg_turns: List[Dict[str, Any]] = []
     summaries: List[Dict[str, Any]] = []
@@ -592,4 +593,17 @@ async def overlay_presession_brief(
         out["panel_prep_points"] = compose_panel_prep_points(out)
     except Exception as e:
         logger.warning("presession overlay: session_prep_points failed: %s", e)
+    await _attach_conduct_cards(db_pool, client_id, client_profile, out)
     return strip_payment_secrets(out)
+
+
+async def _attach_conduct_cards(db_pool, client_id, client_profile, out) -> None:
+    """Coach View Brief: how Nate is with this client, when the coach opens the brief."""
+    try:
+        from app.services.main_chat_conduct import coach_cards
+
+        ref = ((client_profile or {}).get("username") or client_id or "").strip()
+        if db_pool and ref:
+            out["conduct_cards"] = await coach_cards(db_pool, ref)
+    except Exception as exc:
+        logger.warning("presession overlay: conduct cards failed: %s", exc)

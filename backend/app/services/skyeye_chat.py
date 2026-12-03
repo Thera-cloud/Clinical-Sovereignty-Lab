@@ -1534,6 +1534,10 @@ RULES:
         if zoom_learning and isinstance(zoom_learning, str) and zoom_learning.strip():
             context_blocks.append(zoom_learning.strip()[:8000])
 
+        conduct_block = ctx.get("conduct_cards_block")
+        if isinstance(conduct_block, str) and conduct_block.strip():
+            context_blocks.append(conduct_block.strip()[:2000])
+
         # Assemble full conversation text
         context_injection = "\n\n".join(context_blocks) if context_blocks else ""
         conversation_text = "\n".join(history_lines)

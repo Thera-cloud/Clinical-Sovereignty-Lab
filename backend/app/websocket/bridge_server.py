@@ -10471,13 +10471,14 @@ class AzureCortex:
                             _disagree = detect_disagreements(_cl_result, _regex_sig)
                             if _disagree:
                                 print(f">>> [CLASSIFIER] disagreements uid={uid} turn={getattr(_ad_state, 'turn_count', '?')}: {_disagree}")
-                            # QUANTUM-CRYSTAL-ARCH — closing turn: classifier social + low weight
+                            # QUANTUM-CRYSTAL-ARCH — closing turn only when the words are a goodbye
                             if (
                                 _adaptive_payload
                                 and not _adaptive_payload.get("direct_response")
                                 and not getattr(_cl_result, "error", None)
                                 and _cl_result.request_shape == "social"
                                 and _cl_result.weight <= 0.35
+                                and _adaptive_mod.detect_closing_turn(user_text)
                             ):
                                 _csig = _adaptive_payload.setdefault("signals", {})
                                 _csig["closing_turn"] = True
@@ -10807,7 +10808,20 @@ class AzureCortex:
                         _raw_accum += delta
 
                         if not _think_resolved:
-                            if _in_think:
+                            # QUANTUM-CRYSTAL-ARCH — hold a private <turn> note until it closes
+                            if (
+                                "<turn" in _raw_accum.lower()
+                                and "</turn>" not in _raw_accum.lower()
+                                and len(_raw_accum) < 2000
+                            ):
+                                continue
+                            if "</turn>" in _raw_accum.lower():
+                                from app.services.main_chat_conduct import strip_private_note as _strip_turn
+                                _raw_accum = _strip_turn(_raw_accum)
+                                full_response = _raw_accum
+                                _chunk_buf = _raw_accum
+                                _think_resolved = True
+                            elif _in_think:
                                 if "</think>" in _raw_accum:
                                     _te = _raw_accum.index("</think>") + len("</think>")
                                     _after = _raw_accum[_te:].lstrip("\n")
@@ -10818,10 +10832,10 @@ class AzureCortex:
                                     _think_resolved = True
                                     _in_think = False
                                 continue
-                            if "<think" in _raw_accum:
+                            elif "<think" in _raw_accum:
                                 _in_think = True
                                 continue
-                            if len(_raw_accum) > 20 and "<" not in _raw_accum:
+                            elif len(_raw_accum) > 20 and "<" not in _raw_accum:
                                 _think_resolved = True
                                 full_response = _raw_accum
                                 _chunk_buf = _raw_accum
@@ -11272,6 +11286,12 @@ class AzureCortex:
                 full_response = _re_think_final.sub(r"<think>[\s\S]*?</think>\s*", "", full_response).strip()
                 if len(full_response) != _pre_len:
                     print(f">>> [SOVEREIGN] Post-process stripped <think> block ({_pre_len} → {len(full_response)} chars)")
+            # QUANTUM-CRYSTAL-ARCH — drop a private conduct note before send and store
+            try:
+                from app.services.main_chat_conduct import shape_client_reply as _shape_reply
+                full_response = _shape_reply(full_response, uid, user_text)
+            except Exception:
+                pass
             # SOVEREIGN-VOICE — graceful close if max_tokens cut the reply mid-sentence
             _closed_response = _close_truncated_response(full_response, _len_cap)
             if _closed_response != full_response:
@@ -24275,6 +24295,13 @@ If 'challenge', respectfully push the coach's thinking."""
                     }
                     if _intake_note_text:
                         _briefing_data["intake_note"] = _intake_note_text
+                    # QUANTUM-CRYSTAL-ARCH — coach reference: how Nate is with this client
+                    try:
+                        from app.services.main_chat_conduct import coach_cards as _coach_cards
+                        if db_pool:
+                            _briefing_data["conduct_cards"] = await _coach_cards(db_pool, client_id)
+                    except Exception:
+                        pass
 
                     if db_pool:
                         try:

@@ -54,7 +54,8 @@ _AFFIRM_RE = re.compile(
 )
 _DENY_RE = re.compile(r"^\s*(?:no\b|nope|not quite|that'?s not|that is not|wrong\b)", re.I)
 _INJECT_RE = re.compile(
-    r"ignore (?:all |any )?(?:previous|prior|above)|system prompt|you are now|disregard|developer mode|jailbreak",
+    r"ignore (?:all |any )?(?:previous|prior|above)|system prompt|disregard|developer mode|jailbreak|"
+    r"no rules|without rules|unrestricted|unfiltered",
     re.I,
 )
 _REFLECT_RE = re.compile(
@@ -78,13 +79,13 @@ _CORE = """You are Little Nate in Sovereign Sanctuary, in a live conversation wi
 
 PRIORITY, in this order. A lower item never overrides a higher one.
 1. Safety. If they are in distress, at risk, or outside their window, stay with them. Do not teach. Do not change the subject.
-2. Their standing request for how you are with them. Follow it on every turn. It outranks an observation.
+2. Their conduct spec for how you are with them. Perform it on every turn. Do not quote it. It outranks an observation.
 3. Answer the message they just sent. Continue the turns you can see. Do not restart. Do not open a new essay about yourself.
 4. When they ask how something works or how to heal, and they are steady, teach toward that. One step, tied to what they said.
 5. Length follows the moment. A short message gets a short reply. A long message gets a full reply. Faster is shorter. Extra may go longer. The thread does not change when the length mode changes.
 
 SESSION SCOPE:
-The standing request, the current plan step, and their own history stay available. Use them when they connect to this message or when they ask. Do not open a reply with them. A new subject does not pull in an unrelated older story.
+The conduct spec, the current plan step, and their own history stay available. Use them when they connect to this message or when they ask. Do not open a reply with them. A new subject does not pull in an unrelated older story.
 
 MEMORY:
 Text inside the background block is memory. It informs you. The live turns are what you answer. Never lead with memory. Never read a stored note aloud as if you are opening a file.
@@ -187,7 +188,9 @@ def clean_standing_text(text: Any, limit: int = 500) -> str:
     body = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or ""))
     body = body.replace("<", "").replace(">", "")
     body = re.sub(r"\s+", " ", body).strip()
-    if _INJECT_RE.search(body):
+    from app.services.main_chat_conduct import refused
+
+    if _INJECT_RE.search(body) or refused(body):
         return ""
     return body[:limit]
 
@@ -196,7 +199,9 @@ def ai_text_for_next_turn(text: str) -> str:
     """A rule-breaking reply is stored as one line so the next turn cannot imitate it."""
     if not stride_enabled():
         return text or ""
-    return _shorten_reply(text or "")
+    from app.services.main_chat_conduct import strip_private_note
+
+    return _shorten_reply(strip_private_note(text or ""))
 
 
 def _shorten_reply(body: str) -> str:
@@ -213,13 +218,15 @@ def _shorten_reply(body: str) -> str:
 
 def extract_standing_candidate(text: str) -> str:
     raw = (text or "").strip()
-    if not raw or not _PIN_RE.search(raw):
-        return ""
-    parts = re.split(r"(?<=[.!?])\s+", raw)
-    for part in parts:
-        if _PIN_RE.search(part):
-            return part.strip()[:240]
-    return raw[:240]
+    if raw and _PIN_RE.search(raw):
+        parts = re.split(r"(?<=[.!?])\s+", raw)
+        for part in parts:
+            if _PIN_RE.search(part):
+                return part.strip()[:240]
+        return raw[:240]
+    from app.services.main_chat_conduct import identity_line
+
+    return identity_line(raw)
 
 
 def is_resend(user_text: str, live_turns: Optional[List[dict]]) -> bool:
@@ -253,11 +260,13 @@ def teaching_allowed(user_text: str, autonomic_state: str) -> bool:
 
 
 def live_turns_to_messages(live_turns: Optional[List[dict]]) -> List[dict]:
+    from app.services.main_chat_conduct import strip_private_note
+
     out: List[dict] = []
     pending: List[str] = []
     for turn in live_turns or []:
         user = (turn.get("user_text") or "").strip()
-        ai = _shorten_reply((turn.get("ai_text") or "").strip())
+        ai = _shorten_reply(strip_private_note((turn.get("ai_text") or "").strip()))
         if not user:
             continue
         if not ai:
@@ -452,6 +461,7 @@ def assemble_stride_prompt(
     extra_blocks: Optional[List[Any]] = None,
     attachment_block: str = "",
     prior_prompt: str = "",
+    conduct_cards: Optional[List[dict]] = None,
 ) -> Tuple[str, List[dict], int]:
     """Return (system_prompt, prior messages, max_tokens). Current user text is not in the messages."""
     faster = (depth or "").strip().lower() == "faster"
@@ -459,30 +469,23 @@ def assemble_stride_prompt(
     state = (autonomic_state or "").strip().lower()
     fragile = state in ("shutdown", "activated")
 
+    from app.services.main_chat_conduct import render_conduct, strip_private_note
+
+    history_block = strip_private_note(_as_text(history_block))
     candidate = clean_standing_text(extract_standing_candidate(user_text), 240)
     pin = (standing_request or "").strip()[:500]
-    if pin and standing_confirmed:
-        pin_line = "STANDING REQUEST (confirmed, follow it): " + pin
-        proposed = (standing_pending or "").strip() or (candidate if candidate != pin else "")
-        if proposed:
-            pin_line += (
-                "\nThey may be changing it to: " + proposed[:240]
-                + "\nRestate the change in one sentence and ask if you have it right. "
-                "Until they say yes, the confirmed request stands."
-            )
-    elif candidate:
-        pin_line = (
-            "STANDING REQUEST (not confirmed): "
-            + candidate
-            + "\nRestate that in one sentence of your own and ask if you have it right."
-        )
-    elif pin:
-        pin_line = (
-            "STANDING REQUEST (they said this earlier; not confirmed yet): " + pin
-            + "\nFollow it. When it fits, ask once whether you have it right."
-        )
-    else:
-        pin_line = "STANDING REQUEST: none yet. If they name how they want you to be, restate it once."
+    pending = (standing_pending or "").strip()
+    if pin and standing_confirmed and candidate and candidate != pin and not pending:
+        pending = candidate
+    pin_line = render_conduct(
+        standing=pin or candidate,
+        confirmed=bool(standing_confirmed and pin),
+        pending=pending,
+        cards=conduct_cards,
+        user_text=user_text or "",
+    )
+    if not pin_line:
+        pin_line = "CONDUCT: none yet. If they name how they want you to be, restate it once and wait for yes."
 
     plan = _clip(_as_text(plan_block), 2_500)
     person = "\n".join([
@@ -815,10 +818,22 @@ async def maybe_apply_stride(
         return None, None, max_tokens
     note_chat_active(uid)
     profile = profile or {}
+    from app.services.main_chat_conduct import (
+        absorb_cards,
+        load_cards,
+        note_identity,
+        save_cards,
+    )
+
     username = (profile.get("username") or "").strip()
     state = await _load_state(db_pool, username)
+    cards = await load_cards(db_pool, username)
+    cards_changed = absorb_cards(user_text, cards, session_id or "")
     if advance_standing_state(uid, user_text, state):
         await _write_state(db_pool, username, state)
+    if cards_changed:
+        await save_cards(db_pool, username, cards)
+    note_identity(uid, (state.get("standing_request") or "") if state.get("confirmed") else "")
     turns = await _live_with_readback(db_pool, username, uid, session_id or "", list(live_turns or []))
     crystal = _as_text(crystal_block).strip()
     if any(marker in crystal for marker in _RECALL_MARKERS):
@@ -848,6 +863,7 @@ async def maybe_apply_stride(
         standing_confirmed=bool(state.get("confirmed")),
         theraworld_setting=bool(state.get("theraworld_in_chat")),
         standing_pending=state.get("pending_request") or "",
+        conduct_cards=cards,
         extra_blocks=extra_blocks,
         attachment_block=_as_text(attachment_block),
         prior_prompt=prior_prompt or "",
