@@ -505,7 +505,10 @@ async def remind_open_stripe_invoices(db_pool, notify) -> int:
                     LIMIT 1""",
                 inv.id,
             )
-            if sess and not session_invoice_visible(dict(sess)):
+            if not sess:
+                logger.warning("remind skipped: no session on file")
+                continue
+            if not session_invoice_visible(dict(sess)):
                 try:
                     await void_open_session_invoice(conn, dict(sess))
                 except Exception:

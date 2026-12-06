@@ -396,7 +396,7 @@ async def _load_billing_row(db, inv):
     async def _run(conn):
         if sid:
             row = await conn.fetchrow(
-                """SELECT id, session_data, price_cents
+                """SELECT id, session_data, price_cents, status, payment_status
                      FROM coaching_sessions WHERE session_id = $1 LIMIT 1""",
                 sid,
             )
@@ -404,7 +404,7 @@ async def _load_billing_row(db, inv):
                 return row
         if inv_id:
             return await conn.fetchrow(
-                """SELECT id, session_data, price_cents
+                """SELECT id, session_data, price_cents, status, payment_status
                      FROM coaching_sessions
                     WHERE session_data->>'stripe_invoice_id' = $1 LIMIT 1""",
                 inv_id,
@@ -509,6 +509,34 @@ def _recreate_invoice(old, declined_pm: str = "") -> RecreateResult:
     return RecreateResult(created, voided, old_id)
 
 
+def session_charge_block(row, invoice_id: str) -> str:
+    """Refuse a charge that is not tied to one billable session.
+
+    No row means the invoice names a session that is not in the system.
+    A closed session is not billable. A second open invoice for a session
+    that already has one is not a second fee.
+    """
+    if row is None:
+        return "no session on file"
+    status = None
+    try:
+        status = row["status"]
+    except (KeyError, TypeError, IndexError):
+        status = None
+    if status:
+        from app.services.session_invoice_ledger import session_invoice_visible
+        try:
+            visible_row = dict(row)
+        except Exception:
+            visible_row = {}
+        if not session_invoice_visible(visible_row):
+            return "session is not billable"
+    canonical = str(_session_data_of(row).get("stripe_invoice_id") or "")
+    if canonical and invoice_id and canonical != invoice_id:
+        return "session already has an invoice"
+    return ""
+
+
 def declined_card_held(state: Dict[str, Any], pm: str) -> bool:
     """True when this card already failed and must not be charged again."""
     card = (pm or "").strip()
@@ -572,6 +600,11 @@ async def pay_or_revive_open_invoice(
 
     now = datetime.now(timezone.utc)
     row = await _load_billing_row(db, inv)
+    linked = session_charge_block(row, _as_id(inv))
+    if linked:
+        out["error"] = linked
+        logger.warning("auto charge held: %s", linked)
+        return out
     state = _session_data_of(row)
     session_uuid = _row_id(row)
     amount_cents = int(_obj_get(inv, "amount_due") or _obj_get(inv, "total") or 0)
