@@ -264,10 +264,10 @@ async def test_charge_card_skips_when_db_says_collected(monkeypatch):
     res = await agent._charge_card(conn, _session(), "cus_1", 9000)
     assert res is None
     assert stripe_mod._created == []
-    # charge_skipped remaps to charge_failed (CHECK list has no charge_skipped)
+    # charge_skipped is a real event name (migration 454), not folded into charge_failed.
     kinds = [c.args[2] for c in conn.execute.await_args_list if len(c.args) > 2]
-    assert "charge_failed" in kinds
-    assert any("charge_skipped" in str(c.args) for c in conn.execute.await_args_list)
+    assert "charge_skipped" in kinds
+    assert "charge_failed" not in kinds
 
 
 @pytest.mark.asyncio
