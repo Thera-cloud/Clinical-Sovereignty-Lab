@@ -15,7 +15,9 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger("nate.session_invoice_repay")
 
 BLOCKED_OUTCOMES = frozenset({"previously_declined_do_not_retry"})
-DEAD_PI = frozenset({"canceled", "cancelled", "requires_payment_method"})
+# requires_payment_method is a normal unpaid send_invoice, not a dead one.
+# Treating it as dead voided and recreated the same invoice every 30 minutes.
+DEAD_PI = frozenset({"canceled", "cancelled"})
 DEAD_INV = frozenset({"void", "voided", "uncollectible"})
 
 
@@ -311,8 +313,9 @@ async def pay_or_revive_open_invoice(
 
     skip_charge = charge and should_skip_auto_pay(inv, pm)
     if skip_charge:
+        # Same declined card. Leave the invoice. Do not void and mint another.
         out["skipped_same_declined_pm"] = True
-        charge = False
+        return out
 
     if invoice_needs_revive(inv):
         try:
@@ -395,6 +398,9 @@ async def heal_open_session_invoices(db) -> int:
     try:
         for inv in stripe.Invoice.list(status="open", limit=40).auto_paging_iter():
             if not is_session_invoice(inv):
+                continue
+            full = retrieve_invoice(inv.id)
+            if not invoice_needs_revive(full):
                 continue
             result = await pay_or_revive_open_invoice(db, invoice_id=inv.id, charge=True)
             if result.get("paid"):

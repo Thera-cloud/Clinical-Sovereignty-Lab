@@ -40,6 +40,16 @@ def test_skip_same_declined_pm_not_new_card():
     assert should_skip_auto_pay(inv, "") is True
 
 
+def test_waiting_send_invoice_is_not_revived():
+    inv = SimpleNamespace(
+        status="open",
+        payment_intent=SimpleNamespace(status="requires_payment_method", payment_method=None),
+        charge=None,
+        default_payment_method=None,
+    )
+    assert invoice_needs_revive(inv) is False
+
+
 def test_paid_invoice_does_not_revive():
     inv = SimpleNamespace(
         status="paid",
