@@ -28,6 +28,36 @@ from app.services.session_charge_guard import (
 
 logger = logging.getLogger("nate.session_payment_agent")
 
+# Closed CHECK list on session_payment_events. Keep in sync with migration 454.
+PAYMENT_EVENT_TYPES = frozenset({
+    "charge_attempted", "charge_succeeded", "charge_failed", "refund",
+    "cancellation", "reminder_sent", "test_charge_simulated",
+    "obligation_created", "receipt_issued",
+    "invoice_issued", "invoice_reissued", "invoice_voided", "charge_skipped",
+})
+
+
+def resolve_stored_event(event_type: str, error: str = None, note: str = None):
+    """Return (stored_type, stored_error, metadata). Unknown names fold into charge_failed."""
+    stored_type = event_type if event_type in PAYMENT_EVENT_TYPES else "charge_failed"
+    stored_error = error
+    if stored_type != event_type:
+        stored_error = f"{event_type}: {error or note or ''}"[:180]
+    meta = {"note": str(note or "")[:1000], "requested_type": event_type}
+    return stored_type, stored_error, meta
+
+
+async def insert_payment_event(conn, session_id, event_type: str, amount_cents: int = 0,
+                                stripe_id: str = None, error: str = None, note: str = None):
+    stored_type, stored_error, meta = resolve_stored_event(event_type, error, note)
+    await conn.execute(
+        """INSERT INTO session_payment_events (session_id, event_type, amount_cents,
+              stripe_payment_intent_id, error_message, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb)""",
+        session_id, stored_type, amount_cents, stripe_id, stored_error,
+        json.dumps(meta),
+    )
+
 
 def _is_clone_node() -> bool:
     return os.getenv("IS_CLONE", "").lower() in ("true", "1", "yes")
@@ -1265,27 +1295,11 @@ so it is the default.</p>
 
     async def _log_event(self, conn, session_id, event_type: str, amount_cents: int,
                          stripe_id: str = None, error: str = None, note: str = None):
-        """Log a payment event.
-
-        session_payment_events.event_type is a closed CHECK list. charge_skipped
-        is not on it — remap so a failed Stripe verify is visible to ops.
-        """
-        allowed = {
-            "charge_attempted", "charge_succeeded", "charge_failed", "refund",
-            "cancellation", "reminder_sent", "test_charge_simulated",
-            "obligation_created", "receipt_issued",
-        }
-        stored_type = event_type if event_type in allowed else "charge_failed"
-        stored_error = error
-        if stored_type != event_type:
-            stored_error = f"{event_type}: {error or note or ''}"[:180]
+        """Log a payment event. Unknown names fold into charge_failed."""
         try:
-            await conn.execute(
-                """INSERT INTO session_payment_events (session_id, event_type, amount_cents,
-                      stripe_payment_intent_id, error_message, metadata)
-                   VALUES ($1, $2, $3, $4, $5, $6::jsonb)""",
-                session_id, stored_type, amount_cents, stripe_id, stored_error,
-                json.dumps({"note": str(note or "")[:1000], "requested_type": event_type}),
+            await insert_payment_event(
+                conn, session_id, event_type, amount_cents,
+                stripe_id=stripe_id, error=error, note=note,
             )
         except Exception as e:
             logger.warning("SessionPaymentAgent: failed to log event: %s", e)

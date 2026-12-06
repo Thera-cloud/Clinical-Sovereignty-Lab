@@ -8,8 +8,10 @@ Void + recreate, attach the current default PM, then Invoice.pay.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger("nate.session_invoice_repay")
@@ -19,6 +21,11 @@ BLOCKED_OUTCOMES = frozenset({"previously_declined_do_not_retry"})
 # Treating it as dead voided and recreated the same invoice every 30 minutes.
 DEAD_PI = frozenset({"canceled", "cancelled"})
 DEAD_INV = frozenset({"void", "voided", "uncollectible"})
+REISSUE_CAP = 3
+REISSUE_GAP = timedelta(hours=24)
+CHARGE_CAP = 3
+CHARGE_GAP = timedelta(hours=24)
+AUTH_FAILURES = frozenset({"authentication_required", "requires_action"})
 
 
 def _obj_get(obj: Any, key: str, default=None):
@@ -99,6 +106,110 @@ def invoice_needs_revive(inv: Any) -> bool:
             if str(_obj_get(charge, "failure_code") or "").lower() == "card_declined":
                 return True
     return False
+
+
+def _parse_iso(value: Any):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def reissue_block_reason(state: Dict[str, Any], now: datetime) -> str:
+    """Refuse another void-and-recreate past one per 24 hours or three total."""
+    try:
+        count = int((state or {}).get("invoice_reissue_count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count >= REISSUE_CAP:
+        return "reissue_cap"
+    last = _parse_iso((state or {}).get("invoice_reissue_last_at"))
+    if count >= 1 and last is not None and (now - last) < REISSUE_GAP:
+        return "reissue_24h"
+    return ""
+
+
+def failure_code_of(exc: BaseException) -> str:
+    code = getattr(exc, "code", None)
+    if not code:
+        err = getattr(exc, "error", None)
+        if isinstance(err, dict):
+            code = err.get("code")
+        elif err is not None:
+            code = getattr(err, "code", None)
+    if not code:
+        text = str(exc).lower()
+        for name in (
+            "authentication_required", "requires_action", "expired_card",
+            "card_declined", "processing_error",
+        ):
+            if name in text:
+                return name
+    return str(code or "unknown").lower()
+
+
+def charge_attempt_block_reason(state: Dict[str, Any], pm: str, now: datetime) -> str:
+    """Hold automatic retries: same card once per 24h, three total.
+
+    A decline or an authentication failure is not retried on that card.
+    A different card starts the count over.
+    """
+    card = (pm or "").strip()
+    if not card or str((state or {}).get("auto_charge_pm") or "") != card:
+        return ""
+    failure = str((state or {}).get("auto_charge_last_failure") or "").lower()
+    if failure in AUTH_FAILURES:
+        return "authentication_required"
+    if failure == "card_declined":
+        return "card_declined"
+    try:
+        count = int((state or {}).get("auto_charge_fail_count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count >= CHARGE_CAP:
+        return "charge_cap"
+    last = _parse_iso((state or {}).get("auto_charge_last_at"))
+    if count >= 1 and last is not None and (now - last) < CHARGE_GAP:
+        return "charge_24h"
+    return ""
+
+
+def next_charge_failure_state(state: Dict[str, Any], pm: str, failure: str, now: datetime) -> Dict[str, Any]:
+    card = (pm or "").strip()
+    prev = str((state or {}).get("auto_charge_pm") or "")
+    if prev == card:
+        try:
+            count = int((state or {}).get("auto_charge_fail_count") or 0) + 1
+        except (TypeError, ValueError):
+            count = 1
+    else:
+        count = 1
+    code = (failure or "unknown").lower()[:80]
+    patch = {
+        "auto_charge_pm": card,
+        "auto_charge_fail_count": count,
+        "auto_charge_last_at": now.isoformat(),
+        "auto_charge_last_failure": code,
+    }
+    if code == "card_declined":
+        patch["charge_blocked_pm"] = card
+    return patch
+
+
+def next_reissue_state(state: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    try:
+        count = int((state or {}).get("invoice_reissue_count") or 0) + 1
+    except (TypeError, ValueError):
+        count = 1
+    return {
+        "invoice_reissue_count": count,
+        "invoice_reissue_last_at": now.isoformat(),
+    }
 
 
 def should_skip_auto_pay(inv: Any, current_pm: str) -> bool:
@@ -235,7 +346,131 @@ async def _mark_paid(db, invoice) -> None:
         await _run(db)
 
 
-def _recreate_invoice(old) -> Any:
+class RecreateResult:
+    def __init__(self, invoice: Any, voided: bool, old_id: str):
+        self.invoice = invoice
+        self.voided = voided
+        self.old_id = old_id
+
+
+def _session_data_of(row) -> Dict[str, Any]:
+    if not row:
+        return {}
+    try:
+        raw = row["session_data"]
+    except (KeyError, TypeError, IndexError):
+        return {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return {}
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _row_id(row):
+    if not row:
+        return None
+    try:
+        return row["id"]
+    except (KeyError, TypeError, IndexError):
+        return None
+
+
+async def _with_conn(db, fn):
+    if db is None:
+        return None
+    if getattr(db, "acquire", None) is not None:
+        async with db.acquire() as conn:
+            return await fn(conn)
+    return await fn(db)
+
+
+async def _load_billing_row(db, inv):
+    meta = _obj_get(inv, "metadata") or {}
+    if hasattr(meta, "to_dict"):
+        meta = meta.to_dict()
+    sid = str((meta or {}).get("session_id") or "")
+    inv_id = _as_id(inv)
+
+    async def _run(conn):
+        if sid:
+            row = await conn.fetchrow(
+                """SELECT id, session_data, price_cents
+                     FROM coaching_sessions WHERE session_id = $1 LIMIT 1""",
+                sid,
+            )
+            if row:
+                return row
+        if inv_id:
+            return await conn.fetchrow(
+                """SELECT id, session_data, price_cents
+                     FROM coaching_sessions
+                    WHERE session_data->>'stripe_invoice_id' = $1 LIMIT 1""",
+                inv_id,
+            )
+        return None
+
+    try:
+        return await _with_conn(db, _run)
+    except Exception as e:
+        logger.warning("billing state load failed: %s", e)
+        return None
+
+
+async def _save_billing_patch(db, session_uuid, patch: Dict[str, Any]) -> None:
+    if not session_uuid or not patch:
+        return
+
+    async def _run(conn):
+        await conn.execute(
+            """UPDATE coaching_sessions
+                  SET session_data = COALESCE(session_data, '{}'::jsonb) || $2::jsonb,
+                      updated_at = NOW()
+                WHERE id = $1""",
+            session_uuid,
+            json.dumps(patch),
+        )
+
+    try:
+        await _with_conn(db, _run)
+    except Exception as e:
+        logger.warning("billing state save failed: %s", e)
+
+
+async def _record_event(db, session_uuid, event_type: str, amount_cents: int, note: str = "") -> None:
+    if not session_uuid:
+        return
+    from app.services.session_payment_agent import insert_payment_event
+
+    async def _run(conn):
+        await insert_payment_event(
+            conn, session_uuid, event_type, amount_cents, note=note,
+        )
+
+    try:
+        await _with_conn(db, _run)
+    except Exception as e:
+        logger.warning("payment event %s failed: %s", event_type, e)
+
+
+async def _send_auth_link_once(db, stripe, inv, state, session_uuid, now) -> None:
+    """Email the hosted pay link once when the card must be authenticated."""
+    if (state or {}).get("auth_link_sent_at"):
+        return
+    try:
+        stripe.Invoice.send_invoice(_as_id(inv))
+    except Exception as e:
+        logger.warning("pay link send failed: %s", e)
+        return
+    stamp = {"auth_link_sent_at": now.isoformat()}
+    await _save_billing_patch(db, session_uuid, stamp)
+    if isinstance(state, dict):
+        state.update(stamp)
+    logger.warning("pay link sent once")
+
+
+def _recreate_invoice(old, declined_pm: str = "") -> RecreateResult:
     stripe = _ensure_stripe()
     customer = _as_id(_obj_get(old, "customer"))
     amount = int(_obj_get(old, "amount_due") or _obj_get(old, "total") or 0)
@@ -247,17 +482,20 @@ def _recreate_invoice(old) -> Any:
     desc = str(_obj_get(old, "description") or f"Session {sid}")[:200]
     status = str(_obj_get(old, "status") or "").lower()
     old_id = _as_id(old)
+    voided = False
     if old_id and status in ("open", "draft"):
         try:
             stripe.Invoice.void_invoice(old_id)
+            voided = True
         except Exception as e:
             logger.info("void before recreate %s: %s", old_id, e)
     from app.services.session_invoice_ledger import create_open_session_invoice
     from app.services.session_collect_later import invoice_due_unix
-    from datetime import datetime, timezone
 
     extra = {k: v for k, v in meta.items() if k != "type"}
     extra["revived_from"] = old_id
+    if declined_pm:
+        extra["declined_pm"] = str(declined_pm)[:80]
     created = create_open_session_invoice(
         customer_id=customer,
         amount_cents=amount,
@@ -268,7 +506,23 @@ def _recreate_invoice(old) -> Any:
     )
     if not created:
         raise RuntimeError("create_open_session_invoice returned none")
-    return created
+    return RecreateResult(created, voided, old_id)
+
+
+def declined_card_held(state: Dict[str, Any], pm: str) -> bool:
+    """True when this card already failed and must not be charged again."""
+    card = (pm or "").strip()
+    blocked = str((state or {}).get("charge_blocked_pm") or "")
+    return bool(card) and blocked == card
+
+
+def payment_retry_status(result: Dict[str, Any]) -> str:
+    """Admin retry says revived only when a new invoice was actually issued."""
+    if result.get("paid"):
+        return "retried"
+    if result.get("revived"):
+        return "revived"
+    return "unchanged"
 
 
 async def pay_or_revive_open_invoice(
@@ -277,8 +531,13 @@ async def pay_or_revive_open_invoice(
     invoice_id: str,
     payment_method_id: Optional[str] = None,
     charge: bool = True,
+    manual: bool = False,
 ) -> Dict[str, Any]:
-    """Attach current PM, recreate if the PI is dead, optionally off-session pay."""
+    """Attach current PM, recreate if the PI is dead, optionally off-session pay.
+
+    manual=True is the pay-link and admin retry path. It may re-issue one dead
+    invoice without charging. Automatic callers leave a declined card alone.
+    """
     out: Dict[str, Any] = {
         "invoice_id": invoice_id,
         "paid": False,
@@ -311,24 +570,63 @@ async def pay_or_revive_open_invoice(
     if not pm:
         pm = customer_default_pm(_as_id(_obj_get(inv, "customer")))
 
-    skip_charge = charge and should_skip_auto_pay(inv, pm)
-    if skip_charge:
-        # Same declined card. Leave the invoice. Do not void and mint another.
+    now = datetime.now(timezone.utc)
+    row = await _load_billing_row(db, inv)
+    state = _session_data_of(row)
+    session_uuid = _row_id(row)
+    amount_cents = int(_obj_get(inv, "amount_due") or _obj_get(inv, "total") or 0)
+
+    permanent = bool(charge) and (
+        should_skip_auto_pay(inv, pm) or declined_card_held(state, pm)
+    )
+    attempt_block = charge_attempt_block_reason(state, pm, now) if charge and pm else ""
+    # A person asking for a pay link may get one new invoice. Do not charge it.
+    manual_reissue = bool(manual) and invoice_needs_revive(inv)
+    if permanent and not manual_reissue:
         out["skipped_same_declined_pm"] = True
+        out["error"] = out["error"] or "no card or same declined card"
+        return out
+
+    if attempt_block and not manual_reissue:
+        out["skipped_same_declined_pm"] = True
+        out["error"] = attempt_block
+        logger.warning("auto charge held: %s", attempt_block)
+        if attempt_block == "authentication_required":
+            await _send_auth_link_once(db, stripe, inv, state, session_uuid, now)
         return out
 
     if invoice_needs_revive(inv):
+        reason = reissue_block_reason(state, now)
+        if reason:
+            out["error"] = reason
+            logger.warning("invoice reissue refused %s: %s", invoice_id, reason)
+            return out
         try:
-            inv = _recreate_invoice(inv)
+            declined = str(state.get("charge_blocked_pm") or "") or last_charged_pm_id(inv)
+            recreated = _recreate_invoice(inv, declined_pm=declined)
+            inv = recreated.invoice
             out["revived"] = True
             out["invoice_id"] = _as_id(inv)
             await _persist_invoice(db, inv, extra={"invoice_revived": True})
+            patch = next_reissue_state(state, now)
+            await _save_billing_patch(db, session_uuid, patch)
+            if recreated.voided:
+                await _record_event(
+                    db, session_uuid, "invoice_voided", amount_cents, note=recreated.old_id,
+                )
+            await _record_event(
+                db, session_uuid, "invoice_reissued", amount_cents, note=_as_id(inv),
+            )
+            logger.warning("invoice reissued count=%s", patch["invoice_reissue_count"])
+            state.update(patch)
+            if permanent or attempt_block:
+                charge = False
         except Exception as e:
             out["error"] = f"revive failed: {e}"[:180]
             logger.warning("pay_or_revive recreate %s: %s", invoice_id, e)
             return out
 
-    if pm:
+    if pm and charge:
         try:
             stripe.Invoice.modify(_as_id(inv), default_payment_method=pm)
         except Exception as e:
@@ -353,8 +651,15 @@ async def pay_or_revive_open_invoice(
             except TypeError:
                 inv = stripe.Invoice.pay(_as_id(inv), payment_method=pm)
         except Exception as e:
+            code = failure_code_of(e)
             out["error"] = str(e)[:180]
-            logger.info("Invoice.pay %s: %s", _as_id(inv), e)
+            patch = next_charge_failure_state(state, pm, code, now)
+            await _save_billing_patch(db, session_uuid, patch)
+            state.update(patch)
+            await _record_event(db, session_uuid, "charge_failed", amount_cents, note=code)
+            logger.warning("Invoice.pay failed code=%s", code)
+            if code in AUTH_FAILURES:
+                await _send_auth_link_once(db, stripe, inv, state, session_uuid, now)
             try:
                 inv = retrieve_invoice(_as_id(inv))
             except Exception:
@@ -388,7 +693,11 @@ def is_session_invoice(inv) -> bool:
 
 
 async def heal_open_session_invoices(db) -> int:
-    """30-min safety net: revive+charge open session invoices when a usable default PM exists."""
+    """Charge open session invoices when the client has a default card.
+
+    No card: skip the invoice retrieve and the charge. A card: try the
+    invoice even when it is still payable. pay_or_revive holds repeat tries.
+    """
     if not db:
         return 0
     stripe = _ensure_stripe()
@@ -399,8 +708,7 @@ async def heal_open_session_invoices(db) -> int:
         for inv in stripe.Invoice.list(status="open", limit=40).auto_paging_iter():
             if not is_session_invoice(inv):
                 continue
-            full = retrieve_invoice(inv.id)
-            if not invoice_needs_revive(full):
+            if not customer_default_pm(_as_id(_obj_get(inv, "customer"))):
                 continue
             result = await pay_or_revive_open_invoice(db, invoice_id=inv.id, charge=True)
             if result.get("paid"):

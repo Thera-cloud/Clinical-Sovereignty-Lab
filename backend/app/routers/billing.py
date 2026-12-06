@@ -870,7 +870,7 @@ async def pay_open_invoice(
         from app.services.session_invoice_repay import pay_or_revive_open_invoice
 
         result = await pay_or_revive_open_invoice(
-            pool, invoice_id=req.invoice_id, charge=True,
+            pool, invoice_id=req.invoice_id, charge=True, manual=True,
         )
         return {
             "status": "paid" if result.get("paid") else "open",
@@ -911,7 +911,7 @@ async def refresh_invoice_pay_link(
     from app.services.session_invoice_repay import pay_or_revive_open_invoice
 
     result = await pay_or_revive_open_invoice(
-        pool, invoice_id=req.invoice_id, charge=True,
+        pool, invoice_id=req.invoice_id, charge=True, manual=True,
     )
     return {
         "status": "paid" if result.get("paid") else "open",

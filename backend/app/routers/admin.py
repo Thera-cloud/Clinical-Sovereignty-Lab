@@ -3719,22 +3719,33 @@ async def retry_payment(req: RetryPaymentRequest, request: Request):
     try:
         if req.payment_id.startswith("in_"):
             pool = getattr(request.app.state, "db_pool", None)
-            from app.services.session_invoice_repay import pay_or_revive_open_invoice
-            result = await pay_or_revive_open_invoice(
-                pool, invoice_id=req.payment_id, charge=True,
+            from app.services.session_invoice_repay import (
+                pay_or_revive_open_invoice,
+                payment_retry_status,
             )
-            if result.get("paid"):
+            result = await pay_or_revive_open_invoice(
+                pool, invoice_id=req.payment_id, charge=True, manual=True,
+            )
+            status_name = payment_retry_status(result)
+            if status_name == "retried":
                 return {
                     "status": "retried",
                     "paid": True,
                     "payment_id": result.get("invoice_id") or req.payment_id,
                 }
-            if result.get("hosted_url"):
+            if status_name == "revived":
                 return {
                     "status": "revived",
                     "paid": False,
                     "hosted_url": result.get("hosted_url"),
                     "error": result.get("error"),
+                }
+            if result.get("hosted_url") or result.get("skipped_same_declined_pm"):
+                return {
+                    "status": "unchanged",
+                    "paid": False,
+                    "hosted_url": result.get("hosted_url"),
+                    "error": result.get("error") or "no card or same declined card",
                 }
             raise HTTPException(400, result.get("error") or "Retry failed")
 
