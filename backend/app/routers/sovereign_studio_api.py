@@ -26,7 +26,18 @@ from app.services.studio_invariants import (
     studio_flag_on,
 )
 
-logger = logging.getLogger("sovereign_studio_api")
+def _show_pace_logs(log: logging.Logger) -> logging.Logger:
+    log.setLevel(logging.INFO)
+    if not getattr(log, "_pace_visible", False):
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+        log._pace_visible = True
+    return log
+
+
+logger = _show_pace_logs(logging.getLogger("sovereign_studio_api"))
 
 router = APIRouter(
     prefix="/api/studio",

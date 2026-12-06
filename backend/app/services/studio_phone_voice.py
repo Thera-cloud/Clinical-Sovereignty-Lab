@@ -12,7 +12,18 @@ import struct
 import time
 from typing import Optional
 
-logger = logging.getLogger("studio_phone_voice")
+def _show_pace_logs(log: logging.Logger) -> logging.Logger:
+    log.setLevel(logging.INFO)
+    if not getattr(log, "_pace_visible", False):
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+        log._pace_visible = True
+    return log
+
+
+logger = _show_pace_logs(logging.getLogger("studio_phone_voice"))
 
 XAI_REALTIME_URL = os.getenv("XAI_REALTIME_URL", "wss://api.x.ai/v1/realtime")
 

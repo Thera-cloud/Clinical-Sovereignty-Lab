@@ -12,7 +12,19 @@ from typing import Any, Dict
 
 from app.services.studio_invariants import LN_COHOST_LABEL, guest_video_allowed
 
-logger = logging.getLogger("studio_session")
+def _show_pace_logs(log: logging.Logger) -> logging.Logger:
+    """The process log keeps warnings. These timing lines must still be visible."""
+    log.setLevel(logging.INFO)
+    if not getattr(log, "_pace_visible", False):
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+        log._pace_visible = True
+    return log
+
+
+logger = _show_pace_logs(logging.getLogger("studio_session"))
 
 _THREAD: Dict[str, list] = {}
 _THREAD_MAX = 40
