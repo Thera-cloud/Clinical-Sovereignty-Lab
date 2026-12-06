@@ -5,6 +5,7 @@ import asyncio
 from app.services.studio_voice_floor import (
     SHORT_INSTRUCTION,
     SMART_TURN_MS,
+    TOOLS,
     session_update_payload,
     run_voice_tool,
 )
@@ -17,7 +18,9 @@ def test_session_is_short_and_reasoning_off():
     assert body["turn_detection"]["silence_duration_ms"] == SMART_TURN_MS
     assert len(body["instructions"]) < 500
     assert body["instructions"] == SHORT_INSTRUCTION
-    names = [t["name"] for t in body["tools"]]
+    assert "call a tool" not in body["instructions"]
+    assert "tools" not in body
+    names = [t["name"] for t in TOOLS]
     assert names == ["show_floor", "onair_notes", "host_lookup"]
 
 

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 try:
@@ -116,10 +116,17 @@ class CohostTurnBody(BaseModel):
     realm_shift: bool = False
     share_kind: str = ""
     share_note: str = ""
+    speech_ended_ms: int = 0
 
 
 class CohostSpeakBody(BaseModel):
     text: str = ""
+
+
+class CohostSpokenBody(BaseModel):
+    text: str = ""
+    speech_ended_ms: int = 0
+    playback_started_ms: int = 0
 
 
 class CohostShareBody(BaseModel):
@@ -1050,21 +1057,56 @@ async def cohost_turn_public(session_id: UUID, body: CohostTurnBody, request: Re
         raise HTTPException(403, "room_mismatch")
     from app.services.studio_session_service import cohost_turn as _turn
 
+    turn_kwargs = dict(
+        speaker=body.speaker or "host",
+        toss=bool(body.toss),
+        callers=int(body.callers or 0),
+        waiting=int(body.waiting or 0),
+        event=body.event or "line",
+        realm=(body.realm or "")[:120],
+        realm_blurb=(body.realm_blurb or "")[:240],
+        realm_shift=bool(body.realm_shift),
+        share_kind=(body.share_kind or "")[:40],
+        share_note=(body.share_note or "")[:800],
+        speech_ended_ms=int(body.speech_ended_ms or 0),
+    )
+    accept = (request.headers.get("accept") or "").lower()
+    if "application/x-ndjson" in accept:
+        import asyncio
+
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def _run() -> None:
+            try:
+                await _turn(
+                    _pool(request),
+                    str(session_id),
+                    body.text,
+                    sentence_queue=queue,
+                    **turn_kwargs,
+                )
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_run())
+
+        async def _lines():
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield json.dumps(item) + "\n"
+            finally:
+                await task
+
+        return StreamingResponse(_lines(), media_type="application/x-ndjson")
     return _raise(
         await _turn(
             _pool(request),
             str(session_id),
             body.text,
-            speaker=body.speaker or "host",
-            toss=bool(body.toss),
-            callers=int(body.callers or 0),
-            waiting=int(body.waiting or 0),
-            event=body.event or "line",
-            realm=(body.realm or "")[:120],
-            realm_blurb=(body.realm_blurb or "")[:240],
-            realm_shift=bool(body.realm_shift),
-            share_kind=(body.share_kind or "")[:40],
-            share_note=(body.share_note or "")[:800],
+            **turn_kwargs,
         )
     )
 
@@ -1096,6 +1138,28 @@ async def cohost_speak_public(session_id: UUID, body: CohostSpeakBody, request: 
     from app.services.studio_phone_voice import studio_audio_media_type
 
     return Response(content=audio, media_type=studio_audio_media_type(audio))
+
+
+@public_router.post("/sessions/{session_id}/cohost/spoken")
+async def cohost_spoken_public(session_id: UUID, body: CohostSpokenBody, request: Request):
+    """Store Nate's line once the room has started playing it."""
+    _flag()
+    auth = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    from app.services.studio_livekit import verify_livekit_jwt
+
+    checked = verify_livekit_jwt(token)
+    if not checked.get("ok"):
+        raise HTTPException(401, checked.get("reason") or "livekit_jwt")
+    if checked.get("session_id") != str(session_id):
+        raise HTTPException(403, "room_mismatch")
+    started = int(body.playback_started_ms or 0)
+    ended = int(body.speech_ended_ms or 0)
+    gap = (started - ended) if started and ended and started >= ended else -1
+    logger.info("studio playback gap_ms=%s chars=%d", gap, len((body.text or "").strip()))
+    from app.services.studio_session_service import confirm_nate_spoken
+
+    return _raise(await confirm_nate_spoken(_pool(request), str(session_id), body.text or ""))
 
 
 @public_router.get("/sessions/{session_id}/realm")

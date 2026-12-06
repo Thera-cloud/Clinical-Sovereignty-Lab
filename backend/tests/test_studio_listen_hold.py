@@ -74,6 +74,10 @@ def test_prime_turn_skips_thread_until_commit():
     )
     assert committed["text"] == primed["text"]
     assert committed.get("provider") == "prime"
+    assert "NATE:" not in thread_text(sid)
+    from app.services.studio_session_service import confirm_nate_spoken
+
+    asyncio.run(confirm_nate_spoken(None, sid, committed["text"]))
     assert "NATE:" in thread_text(sid)
 
 
@@ -103,7 +107,7 @@ def test_room_html_mirrors_hold():
     assert "var LISTEN_HOLD_MS = 7000;" in html
     assert "var SMART_TURN_MS = 700;" in html
     assert "return SMART_TURN_MS;" in html
-    assert "var CAP_REC_TAIL_MS = 500;" in html
+    assert "var CAP_REC_TAIL_MS = 1100;" in html
     assert "var THINK_HOLD_MS = 12000;" in html
     assert "var BARGE_MS = 5500;" in html
     assert "function holdFloorMs" in html

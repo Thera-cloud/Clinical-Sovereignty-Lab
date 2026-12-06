@@ -92,7 +92,7 @@ def test_six_room_copies_match():
     assert "deviceId = {exact: chosenMic}" in src
     assert "booth/egress" in src
     assert "Safari captions the host mic" in src
-    assert "blob.length >= 80" in src
+    assert "function captionIsHuman" in src
     assert "32 * 1024 * 1024" in src
     assert "intent.kind === 'search') doLookup" not in src
     assert "createElement('iframe')" in src

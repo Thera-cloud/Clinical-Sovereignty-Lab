@@ -163,6 +163,106 @@ async def transcribe(
         return None
 
 
+def _speech_metrics(payload: dict) -> dict:
+    """Pull the transcript plus the signals that mark a non-speech clip."""
+    text = str(payload.get("text") or "").strip()
+    probs = []
+    ratios = []
+    for seg in payload.get("segments") or []:
+        if not isinstance(seg, dict):
+            continue
+        if seg.get("no_speech_prob") is not None:
+            try:
+                probs.append(float(seg["no_speech_prob"]))
+            except (TypeError, ValueError):
+                pass
+        if seg.get("compression_ratio") is not None:
+            try:
+                ratios.append(float(seg["compression_ratio"]))
+            except (TypeError, ValueError):
+                pass
+    no_speech = (sum(probs) / len(probs)) if probs else 0.0
+    ratio = max(ratios) if ratios else 0.0
+    return {"text": text, "no_speech_prob": no_speech, "compression_ratio": ratio}
+
+
+async def transcribe_report(
+    audio_data: bytes,
+    *,
+    language: str = "en",
+    content_type: str = "audio/webm",
+    fail_fast: bool = False,
+    timeout_s: Optional[float] = None,
+) -> Optional[dict]:
+    """One Whisper call that also reports whether the clip was speech.
+
+    Temperature stays at 0 and no prompt is sent. A prompt is what makes
+    Whisper recite stock lines ("Thank you.", "Bye.") on a quiet clip.
+    """
+    import json
+
+    if not is_whisper_configured() or not audio_data or len(audio_data) < 100:
+        return None
+
+    ext_map = {
+        "audio/webm": "audio.webm",
+        "audio/wav": "audio.wav",
+        "audio/mp3": "audio.mp3",
+        "audio/ogg": "audio.ogg",
+        "audio/flac": "audio.flac",
+        "audio/mp4": "audio.mp4",
+        "audio/mpeg": "audio.mp3",
+        "video/mp4": "video.mp4",
+        "video/quicktime": "video.mov",
+        "video/webm": "video.webm",
+    }
+    filename = ext_map.get(content_type, "audio.webm")
+    form_data = {
+        "file": (filename, io.BytesIO(audio_data), content_type),
+        "language": (None, language),
+        "response_format": (None, "verbose_json"),
+        "temperature": (None, "0"),
+    }
+    headers = {"api-key": _AZURE_KEY}
+
+    global _STT_LAST_AT
+    async with _STT_LOCK:
+        gap = time.monotonic() - _STT_LAST_AT
+        if gap < _STT_MIN_INTERVAL_S:
+            await asyncio.sleep(_STT_MIN_INTERVAL_S - gap)
+        http_timeout = 8.0 if fail_fast else 120.0
+        if timeout_s is not None:
+            try:
+                http_timeout = max(8.0, float(timeout_s))
+            except (TypeError, ValueError):
+                pass
+        try:
+            async with httpx.AsyncClient(timeout=http_timeout) as client:
+                resp = await client.post(
+                    _transcription_url(),
+                    headers=headers,
+                    files=form_data,
+                )
+            _STT_LAST_AT = time.monotonic()
+        except Exception as exc:
+            _logger.warning("Whisper STT report failed: %s", exc)
+            return None
+        if resp.status_code != 200:
+            _logger.warning(
+                "Whisper STT failed: HTTP %s — %s",
+                resp.status_code,
+                (resp.text or "")[:200],
+            )
+            return None
+        body = (resp.text or "").strip()
+        if not body:
+            return None
+        try:
+            return _speech_metrics(json.loads(body))
+        except Exception:
+            return {"text": body, "no_speech_prob": 0.0, "compression_ratio": 0.0}
+
+
 async def transcribe_chunked(
     audio_data: bytes,
     *,

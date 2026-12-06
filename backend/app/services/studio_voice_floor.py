@@ -1,9 +1,9 @@
-"""Show voice floor — one warm Rex session, short instruction, tools. QUANTUM-CRYSTAL-ARCH
+"""Show voice floor — one warm Rex session, short instruction. QUANTUM-CRYSTAL-ARCH
 
 Mirrors Grok Voice Think Fast constraints for the podcast without handing the
 co-host brain to the voice model. Host and caller turns stay in our text path
 (goal, public depth, on-air guard). This session only speaks the guarded line,
-with reasoning off, and can call the same three tools if the model asks.
+with reasoning off. It does not call tools: the line is already written.
 """
 
 from __future__ import annotations
@@ -26,8 +26,7 @@ _LOCK = asyncio.Lock()
 
 SHORT_INSTRUCTION = (
     "You are Little Nate on a live show. Speak the line you are given, verbatim, "
-    "in a warm conversational voice. No extra words. If you need the working goal, "
-    "public notes, or a fact the host asked for, call a tool first. "
+    "in a warm conversational voice. No extra words. "
     "Never name a person. Never mention a child or an age. "
     "A caller does not get a web lookup."
 )
@@ -77,7 +76,6 @@ def session_update_payload(voice: str) -> dict:
             "instructions": SHORT_INSTRUCTION,
             "voice": voice,
             "reasoning": {"effort": "none"},
-            "tools": TOOLS,
             "turn_detection": {
                 "type": "server_vad",
                 "silence_duration_ms": SMART_TURN_MS,
@@ -178,12 +176,20 @@ class StudioVoiceMouth:
                 if wav:
                     self.touched = time.monotonic()
                     return wav
-                await self.close()
+                self._drop_socket()
                 return None
             except Exception as exc:
                 logger.warning("studio voice floor skipped: %s", exc)
-                await self.close()
+                self._drop_socket()
                 return None
+
+    def _drop_socket(self) -> None:
+        """Close a failed socket after the caller already has its answer."""
+        from app.services.studio_phone_voice import detach_close
+
+        ws = self.ws
+        self.ws = None
+        detach_close(ws)
 
     async def _speak_on(self, ws, line: str) -> Optional[bytes]:
         from app.services.studio_phone_voice import _mulaw_to_wav
@@ -204,8 +210,9 @@ class StudioVoiceMouth:
             json.dumps({"type": "response.create", "response": {"modalities": ["audio"]}})
         )
         chunks: list[bytes] = []
+        pending = 1
         deadline = asyncio.get_event_loop().time() + 45.0
-        while asyncio.get_event_loop().time() < deadline:
+        while asyncio.get_event_loop().time() < deadline and pending > 0:
             raw = await asyncio.wait_for(ws.recv(), timeout=16.0)
             ev = json.loads(raw)
             et = ev.get("type") or ""
@@ -217,12 +224,12 @@ class StudioVoiceMouth:
                 if payload:
                     chunks.append(base64.b64decode(payload))
             if et in ("response.function_call_arguments.done", "response.output_item.done"):
-                spoken = await self._maybe_tool(ws, ev)
-                if spoken:
-                    return spoken
-            if et in ("response.output_audio.done", "response.audio.done", "response.done"):
-                if chunks or et == "response.done":
-                    break
+                item = ev.get("item") or ev
+                if item.get("name") or ev.get("name"):
+                    await self._maybe_tool(ws, ev)
+                    pending += 1
+            if et == "response.done":
+                pending -= 1
         if not chunks:
             return None
         return _mulaw_to_wav(b"".join(chunks))

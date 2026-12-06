@@ -168,7 +168,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   var LISTEN_SILENCE_MS = 1800;
   var LISTEN_HOLD_MS = 7000;
   var SMART_TURN_MS = 700;
-  var CAP_REC_TAIL_MS = 500;
+  var CAP_REC_TAIL_MS = 1100;
   var THINK_HOLD_MS = 12000;
   var BARGE_MS = 5500;
   var YIELD_LINE = 'Sorry — go ahead. I will wait until you are done.';
@@ -180,6 +180,8 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   var capHold = {};
   var holdDraft = {id:0, text:'', event:'', reply:'', blob:null, abort:false, release:false, inflight:false, releaseText:'', releaseEvent:''};
   var turnQ = [], turnBusy = false, speakGen = 0;
+  var voiceEpoch = 0, voiceChain = Promise.resolve(), natePlayText = '';
+  var speechEndedAt = 0, gapSent = false;
   var shareState = {on:false, kind:'', note:''};
   var sharePub = null, shareAudioPub = null, shareStream = null, shareObjUrl = '', sfxCtx = null;
   var shareFrameTimer = 0, shareFrameArmed = false;
@@ -418,6 +420,8 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
         return;
       }
       stopThinkClip();
+      natePlayText = reply;
+      gapSent = false;
       var gen = ++speakGen;
       nateSpeaking = true;
       lnAvatar('warm');
@@ -427,7 +431,8 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     armThinkHold();
     speakNate(reply);
   }
-  function deliverHold(text, event){
+  function deliverHold(text, event, endedAt){
+    speechEndedAt = endedAt || speechEndedAt || Date.now();
     if (stillYielding()) {
       holdDraft.release = true;
       holdDraft.releaseText = text;
@@ -1140,6 +1145,19 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   }
   document.addEventListener('pointerdown', unlockAudio, true);
   document.addEventListener('keydown', unlockAudio, true);
+  function confirmSpoken(text){
+    if (!text || !cfg.session || !cfg.token) return;
+    var body = {text: text, playback_started_ms: Date.now()};
+    if (!gapSent){
+      gapSent = true;
+      body.speech_ended_ms = speechEndedAt || 0;
+    }
+    fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/cohost/spoken', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json','Authorization':'Bearer ' + cfg.token},
+      body: JSON.stringify(body)
+    }).catch(function(){});
+  }
   function playNateBlob(blob, gen){
     var a = speakerEl();
     if (!a) return Promise.reject();
@@ -1150,50 +1168,46 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     a.muted = false;
     a.volume = 1;
     a.src = nateAudioUrl;
-    a.onplaying = function(){
-      if (gen !== speakGen) return;
-      stopThinkClip();
-      lnAvatar('warm', 'speaking');
-    };
-    a.onended = function(){
-      if (gen !== speakGen) return;
-      nateSpeaking = false;
-      if (gen === apologyGen) {
-        apologyPlaying = false;
-        apologyGen = 0;
-        yieldQuietUntil = Date.now() + LISTEN_HOLD_MS;
+    return new Promise(function(resolve){
+      var settled = false;
+      function finish(){ if (settled) return; settled = true; resolve(); }
+      a.onplaying = function(){
+        if (gen !== speakGen) return;
+        confirmSpoken(natePlayText);
+        stopThinkClip();
+        lnAvatar('warm', 'speaking');
+      };
+      a.onended = function(){
+        if (gen !== speakGen){ finish(); return; }
+        nateSpeaking = false;
+        if (gen === apologyGen) {
+          apologyPlaying = false;
+          apologyGen = 0;
+          yieldQuietUntil = Date.now() + LISTEN_HOLD_MS;
+          lnAvatar('attentive', 'idle');
+          finish();
+          return;
+        }
         lnAvatar('attentive', 'idle');
-        return;
-      }
-      lnAvatar('attentive', 'idle');
-      drainTurns();
-    };
-    a.onerror = function(){
-      if (gen !== speakGen) return;
-      nateSpeaking = false;
-      lnAvatar('neutral', 'idle');
-      drainTurns();
-    };
-    var play = a.play();
-    if (play && play.catch) return play.catch(function(){
-      pendingNate = '';
-      setStatus('Tap the Little Nate audio bar under his face to hear him.');
+        drainTurns();
+        finish();
+      };
+      a.onerror = function(){
+        if (gen !== speakGen){ finish(); return; }
+        nateSpeaking = false;
+        lnAvatar('neutral', 'idle');
+        drainTurns();
+        finish();
+      };
+      var play = a.play();
+      if (play && play.catch) play.catch(function(){
+        pendingNate = '';
+        setStatus('Tap the Little Nate audio bar under his face to hear him.');
+        finish();
+      });
     });
-    return play;
   }
-  function speakNate(text){
-    if (lnPaused || !text) return Promise.resolve();
-    if (!audioUnlocked){ pendingNate = text; setStatus('Click once so speakers can play Little Nate.'); return Promise.resolve(); }
-    var gen = ++speakGen;
-    nateSpeaking = true;
-    lnAvatar('warm');
-    if (window.speechSynthesis) speechSynthesis.cancel();
-    if (!cfg.session || !cfg.token){
-      nateSpeaking = false;
-      setStatus('Little Nate voice needs a live session — computer voice is off.');
-      drainTurns();
-      return Promise.resolve();
-    }
+  function fetchNateAudio(text){
     return fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/cohost/speak', {
       method: 'POST',
       headers: {'Content-Type':'application/json','Authorization':'Bearer ' + cfg.token},
@@ -1202,16 +1216,43 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       if (!r.ok) throw new Error('tts');
       return r.blob();
     }).then(function(blob){
-      if (gen !== speakGen || lnPaused){ if (gen === speakGen) nateSpeaking = false; return; }
       if (!blob || blob.size < 80) throw new Error('empty_tts');
-      return playNateBlob(blob, gen);
-    }).catch(function(){
-      if (gen !== speakGen) return;
-      nateSpeaking = false;
-      lnAvatar('thoughtful', 'idle');
-      setStatus('Little Nate voice is catching up — tap Toss or type the line again.');
-      drainTurns();
+      return blob;
     });
+  }
+  function queueSpoken(text){
+    var epoch = voiceEpoch;
+    var audioP = fetchNateAudio(text);
+    voiceChain = voiceChain.then(function(){
+      if (epoch !== voiceEpoch || lnPaused) return;
+      return audioP.then(function(blob){
+        if (epoch !== voiceEpoch || lnPaused) return;
+        natePlayText = text;
+        var gen = ++speakGen;
+        nateSpeaking = true;
+        lnAvatar('warm');
+        return playNateBlob(blob, gen);
+      }).catch(function(){
+        if (epoch !== voiceEpoch) return;
+        nateSpeaking = false;
+        lnAvatar('thoughtful', 'idle');
+        setStatus('Little Nate voice is catching up — tap Toss or type the line again.');
+      });
+    });
+    return voiceChain;
+  }
+  function speakNate(text){
+    if (lnPaused || !text) return Promise.resolve();
+    if (!audioUnlocked){ pendingNate = text; setStatus('Click once so speakers can play Little Nate.'); return Promise.resolve(); }
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    if (!cfg.session || !cfg.token){
+      nateSpeaking = false;
+      setStatus('Little Nate voice needs a live session — computer voice is off.');
+      drainTurns();
+      return Promise.resolve();
+    }
+    natePlayText = text;
+    return queueSpoken(text);
   }
   var hostMirror = false, hostZoom = 1;
   try {
@@ -1318,14 +1359,27 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     if (/\b@nate\b|\bnate\b|\bco-host\b|\bcohost\b/.test(low)) return true;
     return false;
   }
+  function captionIsHuman(blob){
+    var lines = String(blob || '').split(/\n+/);
+    var i, ok = 0;
+    for (i = 0; i < lines.length; i++){
+      var raw = lines[i].replace(/^(HOST|CALLER):\s*/i, '').trim();
+      if (!raw) continue;
+      var words = raw.replace(/[^a-zA-Z'\s]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().split(' ').filter(Boolean);
+      var core = words.join(' ');
+      if (!core) return false;
+      if (/^(thank you|thanks|thanks for watching|bye|bye bye|goodbye|good bye|you|now|okay|ok|yeah|yes|no|oh|ah|hmm|mm|uh|um|see you|see you next time|subscribe)$/.test(core)) return false;
+      if (raw.indexOf('?') >= 0 && words.length >= 2) { ok++; continue; }
+      if (words.length < 2) return false;
+      ok++;
+    }
+    return ok > 0;
+  }
   function shouldAskCaps(blob){
-    if (!blob || blob.length < 12) return false;
-    var low = blob.toLowerCase();
-    if (low.indexOf('caller:') >= 0) return true;
-    if (hostAimed(blob)) return true;
-    if (blob.indexOf('?') >= 0) return true;
-    if (blob.length < 24) return false;
-    return blob.length >= 80;
+    if (!captionIsHuman(blob)) return false;
+    if (/[.?!]["']?\s*$/.test(String(blob || '').trim())) return true;
+    var bare = String(blob || '').replace(/^(HOST|CALLER):\s*/i, '').trim();
+    return bare.split(/\s+/).filter(Boolean).length >= 8;
   }
   function freshCaps(){
     var cutoff = Date.now() - CAP_FRESH_MS;
@@ -1336,7 +1390,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     if (capPauseTimer) clearTimeout(capPauseTimer);
     var last = capQueue.length ? capQueue[capQueue.length - 1].line : '';
     var wait = holdFloorMs(last.replace(/^(HOST|CALLER):\s*/i, ''));
-    maybePrime(capQueue.map(function(c){ return c.line; }).join('\n'), 'caption');
+    // Do not draft a reply against a fragment.
     function fireCaps(){
       capPauseTimer = null;
       if (lnPaused || guest) { pendingCaps = []; capQueue = []; return; }
@@ -1348,8 +1402,10 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       var fresh = freshCaps();
       capQueue = [];
       if (!fresh.length) return;
-      var blob = fresh.map(function(c){ return c.line; }).join('\n');
+      var lastCap = fresh[fresh.length - 1];
+      var blob = lastCap.line;
       if (!shouldAskCaps(blob)) return;
+      speechEndedAt = lastCap.at || Date.now();
       deliverHold(blob, 'caption');
     }
     capPauseTimer = setTimeout(fireCaps, wait);
@@ -1378,7 +1434,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       body: fd
     }).then(function(r){ return r.json(); }).then(function(j){
       if (!j || !j.ok || !j.text) return;
-      if ((j.text || '').trim().length < 8) return;
+      if (!captionIsHuman(j.text)) return;
       if (nateSpeaking) yieldForSpeaker();
       var who = j.speaker === 'caller' ? 'CALLER' : 'HOST';
       lastHeard = j.text;
@@ -1407,7 +1463,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     catch (e) { return; }
     capRecs[id] = recd;
     recd.ondataavailable = function(ev){
-      if (!ev.data || ev.data.size < 400) return;
+      if (!ev.data || ev.data.size < 1500) return;
       postCaption(id, ev.data);
     };
     try { recd.start(); } catch (e) { delete capRecs[id]; }
@@ -1428,6 +1484,8 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     return apologyPlaying || Date.now() < yieldQuietUntil;
   }
   function stopNateVoice(){
+    voiceEpoch += 1;
+    voiceChain = Promise.resolve();
     speakGen += 1;
     nateSpeaking = false;
     pendingNate = '';
@@ -1454,9 +1512,34 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     turnQ.push({text: text, toss: !!toss, event: kind});
     drainTurns();
   }
+  function readNdjson(r, onLine){
+    var reader = r.body && r.body.getReader ? r.body.getReader() : null;
+    if (!reader) return r.json().then(function(j){ onLine(j); return voiceChain; });
+    var dec = new TextDecoder();
+    var carry = '';
+    function pump(){
+      return reader.read().then(function(res){
+        carry += res.done ? '' : dec.decode(res.value, {stream: true});
+        var lines = carry.split('\n');
+        carry = res.done ? '' : (lines.pop() || '');
+        for (var i = 0; i < lines.length; i++){
+          if (!lines[i].trim()) continue;
+          try { onLine(JSON.parse(lines[i])); } catch (e) {}
+        }
+        if (res.done){
+          if (carry.trim()){ try { onLine(JSON.parse(carry)); } catch (e) {} }
+          return voiceChain;
+        }
+        return pump();
+      });
+    }
+    return pump();
+  }
   function runNateTurn(text, toss, event){
     turnBusy = true;
+    gapSent = false;
     nateTurnAt = Date.now();
+    if (!speechEndedAt) speechEndedAt = nateTurnAt;
     armThinkHold();
     if (toss) { lnPaused = false; document.getElementById('btnPause').textContent = 'Pause LN'; document.getElementById('btnPause').classList.remove('on'); }
     var ctx = roomCtx();
@@ -1466,7 +1549,11 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     pushShareFrame().then(function(){
     return fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/cohost/turn', {
       method: 'POST',
-      headers: {'Content-Type':'application/json','Authorization':'Bearer ' + cfg.token},
+      headers: {
+        'Content-Type':'application/json',
+        'Accept':'application/x-ndjson',
+        'Authorization':'Bearer ' + cfg.token
+      },
       body: JSON.stringify({
         text: text,
         speaker: guest ? 'caller' : 'host',
@@ -1478,20 +1565,39 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
         realm_blurb: realmBlurb,
         realm_shift: realmShift,
         share_kind: shareState.kind || '',
-        share_note: shareState.note || ''
+        share_note: shareState.note || '',
+        speech_ended_ms: speechEndedAt || nateTurnAt
       })
     });
-    }).then(function(r){ return r.json(); }).then(function(j){
-      var t = (j && (j.text || j.reason)) || '';
-      if (!j || !j.ok){ lnAvatar('thoughtful', 'idle'); setStatus('Little Nate: ' + (t || 'turn failed')); return; }
-      addLine('Nate', t);
-      pendingCaps.push('NATE: ' + t);
-      if (pendingCaps.length > 40) pendingCaps = pendingCaps.slice(-40);
-      sendData({op:'nate_line', text:t});
+    }).then(function(r){
+      if (!r.ok) return r.json().then(function(j){ throw new Error((j && (j.detail || j.reason)) || 'turn'); });
+      var spoke = false;
+      return readNdjson(r, function(j){
+        if (!j || j.ok === false){
+          setStatus('Little Nate: ' + ((j && (j.reason || j.text)) || 'turn failed'));
+          return;
+        }
+        if (j.quiet) return;
+        if (j.sentence){
+          spoke = true;
+          addLine('Nate', j.sentence);
+          pendingCaps.push('NATE: ' + j.sentence);
+          if (pendingCaps.length > 40) pendingCaps = pendingCaps.slice(-40);
+          sendData({op:'nate_line', text: j.sentence});
+          queueSpoken(j.sentence);
+          return;
+        }
+        if (j.final && j.text && !spoke){
+          addLine('Nate', j.text);
+          pendingCaps.push('NATE: ' + j.text);
+          sendData({op:'nate_line', text: j.text});
+          queueSpoken(j.text);
+        }
+      });
+    }).then(function(){
       setStatus(guest ? 'Guest audio-only · Little Nate live.' : 'Little Nate live — chat or Talk anytime.');
       lastNateMs = Date.now() - nateTurnAt;
       paintDockMeta();
-      return speakNate(t);
     }).catch(function(e){ setStatus('Nate chat failed: ' + e); }).then(function(){
       realmShift = false;
       turnBusy = false;

@@ -9,11 +9,29 @@ import json
 import logging
 import os
 import struct
+import time
 from typing import Optional
 
 logger = logging.getLogger("studio_phone_voice")
 
 XAI_REALTIME_URL = os.getenv("XAI_REALTIME_URL", "wss://api.x.ai/v1/realtime")
+
+
+def detach_close(ws) -> None:
+    """Close a realtime socket without making the caller wait on the handshake."""
+    if ws is None:
+        return
+
+    async def _run() -> None:
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+    try:
+        asyncio.get_running_loop().create_task(_run())
+    except RuntimeError:
+        return
 
 
 def studio_audio_media_type(audio: bytes) -> str:
@@ -149,11 +167,8 @@ async def synthesize_rex_wav(text: str) -> Optional[bytes]:
         logger.warning("studio Rex skipped: %s", exc)
         return None
     finally:
-        if ws is not None:
-            try:
-                await ws.close()
-            except Exception:
-                pass
+        detach_close(ws)
+        ws = None
 
 
 async def synthesize_onyx_wav(text: str) -> Optional[bytes]:
@@ -201,16 +216,33 @@ async def synthesize_studio_voice(text: str, session_id: str = "") -> bytes:
     line = (text or "").strip()
     if not line:
         return b""
+    started = time.monotonic()
+
+    def _log(path: str, audio: bytes) -> bytes:
+        logger.info(
+            "studio voice path=%s ms=%d bytes=%d",
+            path,
+            round((time.monotonic() - started) * 1000),
+            len(audio),
+        )
+        return audio
+
     try:
         from app.services.studio_voice_floor import speak_guarded
 
         warm = await speak_guarded(session_id, line)
         if warm:
-            return warm
+            return _log("floor", warm)
     except Exception as exc:
         logger.warning("studio voice floor skipped: %s", exc)
     rex = await synthesize_rex_wav(line)
     if rex:
-        return rex
+        return _log("rex", rex)
     onyx = await synthesize_onyx_wav(line)
-    return onyx or b""
+    if onyx:
+        return _log("onyx", onyx)
+    logger.info(
+        "studio voice path=none ms=%d bytes=0",
+        round((time.monotonic() - started) * 1000),
+    )
+    return b""

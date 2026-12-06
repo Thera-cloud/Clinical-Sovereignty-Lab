@@ -411,6 +411,11 @@ def test_s4_apply_probe_egress_billing_autoscale():
     assert _sess.caption_should_ask("CALLER: what is sovereignty?") is True
     assert _sess.caption_should_ask("ok") is False
     assert _sess.caption_should_ask("late.") is False
+    assert _sess.caption_should_ask("Thank you.") is False
+    assert _sess.caption_should_ask("Bye.") is False
+    assert _sess.caption_should_ask("Bye-bye.") is False
+    assert _sess.caption_is_human("Can you hear me?") is True
+    assert _sess.caption_is_human("Thank you.\nThank you.") is False
     quiet = asyncio.run(_sess.ingest_live_caption(b"", speaker="caller"))
     assert quiet["ok"] is False
     assert quiet["reason"] == "no_speech"
@@ -653,7 +658,7 @@ def test_studio_realm_rotation():
         assert "booth/dump" in room, rel
         assert "booth/end" in room, rel
         assert "function hostAimed" in room, rel
-        assert "blob.length >= 80" in room, rel
+        assert "function captionIsHuman" in room, rel
         assert "pendingCaps.slice(-24)" not in room, rel
         assert "studio_portrait.html?v=20260909b" in room, rel
         assert "function hasSpeechRec" in room, rel

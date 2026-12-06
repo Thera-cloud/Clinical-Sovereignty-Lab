@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict
 
@@ -28,6 +30,66 @@ def live_reply_max_tokens(blob: str, howto: bool) -> int:
     if words >= 40:
         return 160
     return 140
+
+
+_BLOCKED_LINE = "I'll keep this on the educational side and stay with the room."
+_SENT_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+def take_ready_sentences(buf: str, final: bool = False):
+    """Split on a finished sentence. Keep the tail until the stream ends."""
+    text = buf or ""
+    if not text.strip():
+        return [], ""
+    parts = _SENT_BOUNDARY.split(text)
+    if final:
+        return [p.strip() for p in parts if p.strip()], ""
+    if len(parts) < 2:
+        return [], text
+    ready = [p.strip() for p in parts[:-1] if p.strip()]
+    return ready, parts[-1]
+
+
+def guard_spoken_sentence(text: str, session_id: str, is_last: bool) -> str:
+    """Run the on-air guard on one sentence before it can be voiced."""
+    from app.services.studio_invariants import inv6_blocks
+    from app.services.studio_product_brief import (
+        drop_trailing_question,
+        ends_with_question,
+        sanitize_onair,
+    )
+    from app.services.studio_public_depth import guard_onair
+
+    raw = (text or "").strip()
+    if not raw or inv6_blocks(raw):
+        return ""
+    cleaned = guard_onair(sanitize_onair(raw))
+    spoken = (cleaned or sanitize_onair(raw) or "").strip()
+    if (
+        is_last
+        and spoken
+        and ends_with_question(spoken)
+        and ends_with_question(_last_nate_line(session_id))
+    ):
+        trimmed = drop_trailing_question(spoken)
+        if trimmed:
+            spoken = trimmed
+    return spoken.strip()
+
+
+async def _push_turn(queue, payload: Dict[str, Any]) -> None:
+    if queue is not None and payload is not None:
+        await queue.put(payload)
+
+
+async def confirm_nate_spoken(db_pool, session_id: str, text: str) -> Dict[str, Any]:
+    """Store Nate's line only after the room has started playing it."""
+    spoken = guard_spoken_sentence(text, session_id, is_last=False)
+    if not spoken:
+        return {"ok": False, "reason": "blocked", "code": 422}
+    remember_line(session_id, "NATE", spoken)
+    await _persist_line(db_pool, session_id, "cohost_ai", "NATE", spoken)
+    return {"ok": True, "text": spoken}
 
 
 async def create_session(db_pool, show_id: str, coach_id: str) -> Dict[str, Any]:
@@ -284,6 +346,131 @@ async def _persist_line(db_pool, session_id: str, role: str, speaker: str, text:
         logger.warning("studio thread persist skipped: %s", exc)
 
 
+async def _iter_spoken_sentences(
+    system: str,
+    prompt: str,
+    max_tokens: int,
+    images,
+    session_id: str,
+    fallback: str,
+):
+    """Stream the reply and hand each guarded sentence out as it closes."""
+    t0 = time.monotonic()
+    first_ms = None
+    provider = "fallback"
+    yielded = 0
+    stopped = False
+
+    def stamp() -> None:
+        nonlocal first_ms
+        if first_ms is None:
+            first_ms = round((time.monotonic() - t0) * 1000)
+
+    async def one(piece: str, is_last: bool, prov: str) -> str:
+        nonlocal provider, yielded, stopped
+        provider = prov or provider
+        spoken = guard_spoken_sentence(piece, session_id, is_last)
+        if not spoken:
+            stopped = True
+            if yielded == 0:
+                provider = "inv6_filter"
+                yielded += 1
+                stamp()
+                return _BLOCKED_LINE
+            return ""
+        yielded += 1
+        stamp()
+        return spoken
+
+    try:
+        if images:
+            from app.services.nate_inference_router import NateInferenceRouter
+
+            out = await NateInferenceRouter().generate(
+                prompt=prompt,
+                system=system,
+                domain="culture",
+                max_tokens=max_tokens,
+                images=images or None,
+            )
+            provider = out.get("provider") or "router"
+            parts = take_ready_sentences((out.get("text") or "").strip(), final=True)[0]
+            if not parts:
+                parts = [fallback]
+                provider = "fallback"
+            for i, part in enumerate(parts):
+                spoken = await one(part, i == len(parts) - 1, provider)
+                if spoken:
+                    yield spoken, provider
+                if stopped:
+                    break
+        else:
+            from app.services.sovereign_chat_client import generate_streaming
+
+            buf = ""
+            held = None
+            async for delta, prov in generate_streaming(
+                system_prompt=system,
+                user_message=prompt,
+                domain="culture",
+                temperature=0.9,
+                max_tokens=max_tokens,
+            ):
+                provider = prov or provider
+                buf += delta or ""
+                ready, buf = take_ready_sentences(buf, final=False)
+                for piece in ready:
+                    if held:
+                        spoken = await one(held, False, provider)
+                        if spoken:
+                            yield spoken, provider
+                    if stopped:
+                        held = None
+                        break
+                    held = piece
+                if stopped:
+                    break
+                if held and (buf or "").strip():
+                    spoken = await one(held, False, provider)
+                    if spoken:
+                        yield spoken, provider
+                    held = None
+                    if stopped:
+                        break
+            if not stopped:
+                tail = (buf or "").strip()
+                if tail and held:
+                    spoken = await one(held, False, provider)
+                    if spoken:
+                        yield spoken, provider
+                    held = None if stopped else tail
+                elif tail:
+                    held = tail
+                if held and not stopped:
+                    spoken = await one(held, True, provider)
+                    if spoken:
+                        yield spoken, provider
+    except Exception as exc:
+        logger.warning("studio cohost inference skipped: %s", exc)
+        if yielded == 0:
+            stamp()
+            yielded += 1
+            provider = "fallback"
+            yield fallback, provider
+    if yielded == 0:
+        stamp()
+        yielded += 1
+        provider = "fallback"
+        yield fallback, provider
+    logger.info(
+        "studio writer first_sentence_ms=%s whole_ms=%d sentences=%d provider=%s",
+        -1 if first_ms is None else first_ms,
+        round((time.monotonic() - t0) * 1000),
+        yielded,
+        provider,
+    )
+
+
 async def cohost_turn(
     db_pool,
     session_id: str,
@@ -298,32 +485,45 @@ async def cohost_turn(
     realm_shift: bool = False,
     share_kind: str = "",
     share_note: str = "",
+    speech_ended_ms: int = 0,
+    sentence_queue=None,
 ) -> Dict[str, Any]:
     blob = (text or "").strip()
     if not blob:
-        return {"ok": False, "reason": "text required", "code": 422}
+        empty = {"ok": False, "reason": "text required", "code": 422}
+        await _push_turn(sentence_queue, empty)
+        return empty
     from app.services.studio_invariants import LN_COHOST_ONAIR, inv6_blocks
 
     if inv6_blocks(blob):
-        return {
+        blocked = {
             "ok": True,
             "text": (
                 "I stay on the knowledge-companion side of this show. "
                 "Ask it as a topic for the room, not as a case."
             ),
             "redirect": True,
+            "final": True,
         }
+        await _push_turn(
+            sentence_queue,
+            dict(blocked, sentence=blocked["text"], index=0),
+        )
+        return blocked
     kind = (event or "line").strip().lower()
     if toss:
         kind = "toss"
     if kind == "caption" and not caption_should_ask(blob):
-        return {
+        quiet = {
             "ok": True,
             "text": "",
             "quiet": True,
             "event": "caption",
             "provider": "quiet",
+            "final": True,
         }
+        await _push_turn(sentence_queue, quiet)
+        return quiet
     from app.services.studio_listen_hold import prime_clear, prime_store, prime_take
     from app.services.studio_cohost_share import (
         host_space_block,
@@ -366,17 +566,21 @@ async def cohost_turn(
     cached_reply = None if kind == "prime" or needs_eyes else prime_take(sid, blob)
     if cached_reply:
         remember_line(session_id, speaker or "HOST", blob)
-        remember_line(session_id, "NATE", cached_reply)
         await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
-        await _persist_line(db_pool, session_id, "cohost_ai", "NATE", cached_reply)
-        return {
+        primed = {
             "ok": True,
             "text": cached_reply,
             "provider": "prime",
             "toss": bool(toss),
             "event": kind,
             "primed": True,
+            "final": True,
         }
+        await _push_turn(
+            sentence_queue,
+            dict(primed, sentence=cached_reply, index=0),
+        )
+        return primed
     live = max(0, int(callers or 0))
     hold = max(0, int(waiting or 0))
     await _hydrate_thread(db_pool, session_id)
@@ -384,9 +588,6 @@ async def cohost_turn(
         PRODUCT_BRIEF,
         SHOW_VOICE,
         asks_app_howto,
-        drop_trailing_question,
-        ends_with_question,
-        sanitize_onair,
     )
 
     howto = asks_app_howto(blob)
@@ -469,7 +670,7 @@ async def cohost_turn(
                 f"- {row.get('title') or 'note'}: {row.get('snippet') or ''}".strip()
                 for row in found
             )
-    from app.services.studio_public_depth import depth_for_show, guard_onair
+    from app.services.studio_public_depth import depth_for_show
 
     depth = await depth_for_show(db_pool, blob)
     if depth:
@@ -533,59 +734,61 @@ async def cohost_turn(
         if kind == "toss"
         else "I'm with you on that."
     )
+    logger.info(
+        "studio turn event=%s speech_ended_ms=%s",
+        kind,
+        int(speech_ended_ms or 0),
+    )
+    parts = []
     provider = "fallback"
-    try:
-        from app.services.nate_inference_router import NateInferenceRouter
-
-        out = await NateInferenceRouter().generate(
-            prompt=prefix + blob,
-            system=system,
-            domain="culture",
-            max_tokens=live_reply_max_tokens(blob, howto),
-            images=images or None,
+    index = 0
+    async for spoken, provider in _iter_spoken_sentences(
+        system,
+        prefix + blob,
+        live_reply_max_tokens(blob, howto),
+        images or None,
+        session_id,
+        reply,
+    ):
+        parts.append(spoken)
+        await _push_turn(
+            sentence_queue,
+            {
+                "ok": True,
+                "sentence": spoken,
+                "index": index,
+                "provider": provider,
+                "event": kind,
+            },
         )
-        gen = (out.get("text") or "").strip()
-        if gen:
-            reply = gen
-            provider = out.get("provider") or "router"
-    except Exception as exc:
-        logger.warning("studio cohost inference skipped: %s", exc)
-    if inv6_blocks(reply):
-        reply = "I'll keep this on the educational side and stay with the room."
-        provider = "inv6_filter"
-    spoken = (reply or "").strip()
-    cleaned = guard_onair(sanitize_onair(spoken))
-    if cleaned:
-        if cleaned != spoken:
-            provider = "onair_guard"
-        reply = cleaned
-    elif spoken:
-        reply = sanitize_onair(spoken)
-        provider = "onair_keep"
-    # A question is fine. Two Nate turns in a row ending in one is an interview.
-    if ends_with_question(reply) and ends_with_question(_last_nate_line(session_id)):
-        trimmed = drop_trailing_question(reply)
-        if trimmed:
-            reply = trimmed
-            provider = "onair_guard"
-    if not (reply or "").strip():
-        reply = "I'm with you on that."
+        index += 1
+    reply = " ".join(parts).strip() or reply
     apply_turn(sid, speaker or "host", blob, move, reply)
     if kind == "prime":
         prime_store(sid, blob, reply)
-        return {
+        primed_out = {
             "ok": True,
             "text": reply,
             "provider": provider,
             "toss": False,
             "event": "prime",
             "primed": True,
+            "final": True,
         }
+        await _push_turn(sentence_queue, primed_out)
+        return primed_out
     remember_line(session_id, speaker or "HOST", blob)
-    remember_line(session_id, "NATE", reply)
     await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
-    await _persist_line(db_pool, session_id, "cohost_ai", "NATE", reply)
-    return {"ok": True, "text": reply, "provider": provider, "toss": bool(toss), "event": kind}
+    done = {
+        "ok": True,
+        "text": reply,
+        "provider": provider,
+        "toss": bool(toss),
+        "event": kind,
+        "final": True,
+    }
+    await _push_turn(sentence_queue, done)
+    return done
 
 
 async def synthesize_cohost_line(text: str, voice_router=None, session_id: str = "") -> bytes:
@@ -616,21 +819,46 @@ async def synthesize_cohost_line(text: str, voice_router=None, session_id: str =
     return b""
 
 
+# Stock lines Whisper writes on a quiet or non-speech clip. A real phrase
+# is two or more words that are not one of these. One finished human
+# phrase is the turn. A partial guess is not.
+_STOCK_CAPTION = re.compile(
+    r"^(?:"
+    r"thank you|thanks|thanks for watching|"
+    r"bye|bye bye|goodbye|good bye|"
+    r"you|now|okay|ok|yeah|yes|no|oh|ah|"
+    r"hmm+|mm+|uh+|um+|"
+    r"see you|see you next time|subscribe"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _line_is_human(line: str) -> bool:
+    raw = re.sub(r"^(?:host|caller)\s*:\s*", "", (line or "").strip(), flags=re.IGNORECASE)
+    words = re.findall(r"[A-Za-z']+", raw)
+    core = re.sub(r"\s+", " ", " ".join(words)).strip().lower()
+    if not core or _STOCK_CAPTION.match(core):
+        return False
+    if "?" in raw and len(words) >= 2:
+        return True
+    return len(words) >= 2
+
+
+def caption_is_human(text: str) -> bool:
+    """True only when every line is a human phrase, not a Whisper stock line."""
+    parts = [p.strip() for p in re.split(r"[\n]+", text or "") if p.strip()]
+    return bool(parts) and all(_line_is_human(p) for p in parts)
+
+
 def caption_should_ask(blob: str) -> bool:
-    text = (blob or "").strip()
-    if len(text) < 12:
+    """Answer one closed human phrase. An open fragment stays quiet."""
+    if not caption_is_human(blob):
         return False
-    low = text.lower()
-    if "caller:" in low:
+    if re.search(r"[.?!][\"']?\s*$", (blob or "").strip()):
         return True
-    if "?" in text:
-        return True
-    if "nate" in low or "co-host" in low or "cohost" in low:
-        return True
-    # Drop STT crumbs ("late.") — wait for a real host/caller utterance.
-    if len(text) < 24:
-        return False
-    return len(text) >= 80
+    words = re.findall(r"[A-Za-z']+", blob or "")
+    return len(words) >= 8
 
 
 async def ingest_live_caption(
@@ -646,19 +874,31 @@ async def ingest_live_caption(
     if not audio or len(audio) < 400:
         return {"ok": False, "reason": "no_speech", "speaker": role}
     text = ""
+    heard = time.monotonic()
     try:
-        from app.services.whisper_stt import transcribe
+        from app.services.whisper_stt import transcribe_report
 
         stt_timeout = min(32.0, max(8.0, len(audio) / 12000.0))
-        text = (
-            await transcribe(
+        report = (
+            await transcribe_report(
                 audio, content_type=ctype, fail_fast=True, timeout_s=stt_timeout
             )
-        ) or ""
+        ) or {}
+        text = str(report.get("text") or "")
+        no_speech = float(report.get("no_speech_prob") or 0)
+        ratio = float(report.get("compression_ratio") or 0)
     except Exception as exc:
         logger.warning("studio caption stt skipped: %s", exc)
+        text, no_speech, ratio = "", 1.0, 0.0
+    logger.info(
+        "studio caption whisper_ms=%d bytes=%d",
+        round((time.monotonic() - heard) * 1000),
+        len(audio or b""),
+    )
     text = text.strip()
-    if not text:
+    # Quiet clips come back as "Thank you." or "Bye." Drop them before
+    # they are stored or answered. Only a human phrase continues.
+    if (not text) or no_speech >= 0.6 or ratio >= 2.4 or (not caption_is_human(text)):
         return {"ok": False, "reason": "no_speech", "speaker": role}
     who = "CALLER" if role == "caller" else "HOST"
     if session_id:
