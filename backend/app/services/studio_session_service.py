@@ -855,7 +855,7 @@ _STOCK_CAPTION = re.compile(
 # "okay", "yes", and "thank you" are not in here: a person says those.
 _HALLUCINATION_SENTENCE = re.compile(
     r"^(?:"
-    r"thank you(?: very much| for watching| so much for watching)?|"
+    r"thank you(?: very much(?: for watching)?| for watching| so much for watching)?|"
     r"thanks(?: for watching| so much for watching)?|"
     r"bye(?: bye)?|goodbye|good bye|"
     r"see you(?: next time| in the next video)?|"
@@ -863,6 +863,20 @@ _HALLUCINATION_SENTENCE = re.compile(
     r"(?:please )?subscribe(?: to (?:my |our )?channel)?|"
     r"subtitles by .+"
     r")$",
+    re.IGNORECASE,
+)
+# A quiet clip often stacks several outros into one line. Drop it when
+# nothing is left after those outros are taken out. "Thank you so much"
+# stays, because a person says that.
+_OUTRO_CLAUSE = re.compile(
+    r"\b(?:"
+    r"thank you(?: very much(?: for watching)?| for watching| so much for watching)?|"
+    r"thanks(?: for watching| so much for watching)?|"
+    r"bye(?: bye)?|goodbye|good bye|"
+    r"(?:i'll |i will )?see you(?: next time| in the next video)?|"
+    r"(?:please )?subscribe(?: to (?:my |our )?channel)?|"
+    r"subtitles by [a-z0-9 ]+"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -878,8 +892,15 @@ def _line_is_human(line: str) -> bool:
     return len(words) >= 2
 
 
+def _only_outro(core: str) -> bool:
+    rest = _OUTRO_CLAUSE.sub(" ", core or "")
+    rest = re.sub(r"[^a-z']+", " ", rest.lower()).strip()
+    return rest == "" and bool((core or "").strip())
+
+
 def _stock_sentence(core: str) -> bool:
-    return bool(_HALLUCINATION_SENTENCE.match(core or ""))
+    blob = core or ""
+    return bool(_HALLUCINATION_SENTENCE.match(blob) or _only_outro(blob))
 
 
 def strip_hallucinated_sentences(text: str) -> str:

@@ -248,10 +248,13 @@ async def fresh_notes(query: str) -> List[Dict[str, str]]:
         from app.services.search_proxy import SecureSearchProxy
 
         out = await asyncio.wait_for(
-            SecureSearchProxy().execute_search(q, coach_id="studio-cohost", num_results=3),
+            SecureSearchProxy(data_dir="/tmp/studio_cohost_search").execute_search(
+                q, coach_id="studio-cohost", num_results=3
+            ),
             timeout=8.0,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("studio search failed: %s", type(exc).__name__)
         return []
     if not (out or {}).get("results"):
         reason = str((out or {}).get("error") or "none")[:60]

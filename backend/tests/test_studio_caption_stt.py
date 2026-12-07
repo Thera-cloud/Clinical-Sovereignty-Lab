@@ -221,6 +221,13 @@ def test_stock_loop_is_not_a_human_line():
     assert caption_is_human("Please subscribe to my channel.") is False
     assert caption_is_human("I'll see you in the next video.") is False
     assert caption_is_human("Thank you so much.") is True
+    assert caption_is_human("Thank you very much for watching.") is False
+    assert caption_is_human(
+        "Thank you very much for watching, see you in the next video, bye bye!"
+    ) is False
+    from app.services.studio_session_service import strip_hallucinated_sentences as _strip
+    assert _strip("Thank you very much for watching, see you in the next video, bye bye!") == ""
+    assert _strip("Thank you very much for watching. Can you hear me?") == "Can you hear me?"
     assert caption_is_human("Thank you for watching. Can you hear me?") is True
     from app.services.studio_session_service import strip_hallucinated_sentences
     assert strip_hallucinated_sentences("Thank you for watching. Can you hear me?") == "Can you hear me?"

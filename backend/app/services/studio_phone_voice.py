@@ -182,7 +182,7 @@ async def synthesize_rex_wav(text: str) -> Optional[bytes]:
         ws = None
 
 
-async def synthesize_onyx_wav(text: str) -> Optional[bytes]:
+async def synthesize_onyx_wav(text: str, instructions: str = "") -> Optional[bytes]:
     """Phone-call Azure Onyx path (preview API + warm instructions). Not Edge GuyNeural."""
     import httpx
 
@@ -201,7 +201,7 @@ async def synthesize_onyx_wav(text: str) -> Optional[bytes]:
         "voice": "onyx",
         "response_format": "wav",
         "speed": 1.05,
-        "instructions": (
+        "instructions": instructions or (
             "Speak as a warm, confident young man in his late 20s. "
             "Natural and conversational — like talking to a trusted older brother. "
             "Relaxed pace, occasional light laugh energy. Never robotic or clinical."
@@ -238,6 +238,18 @@ async def synthesize_studio_voice(text: str, session_id: str = "") -> bytes:
         )
         return audio
 
+    # The written line is already on the transcript. Onyx reads that text.
+    # The realtime floor treats the same line as a user turn and answers it,
+    # so the speakers leave the transcript. Use it only if the read fails.
+    onyx = await synthesize_onyx_wav(
+        line,
+        instructions=(
+            "Read the input exactly, word for word, in a warm conversational voice. "
+            "Do not add, drop, or rephrase any word. Do not answer the line."
+        ),
+    )
+    if onyx:
+        return _log("onyx", onyx)
     try:
         from app.services.studio_voice_floor import speak_guarded
 
@@ -249,9 +261,6 @@ async def synthesize_studio_voice(text: str, session_id: str = "") -> bytes:
     rex = await synthesize_rex_wav(line)
     if rex:
         return _log("rex", rex)
-    onyx = await synthesize_onyx_wav(line)
-    if onyx:
-        return _log("onyx", onyx)
     logger.info(
         "studio voice path=none ms=%d bytes=0",
         round((time.monotonic() - started) * 1000),

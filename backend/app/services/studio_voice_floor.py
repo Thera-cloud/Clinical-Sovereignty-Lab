@@ -167,9 +167,8 @@ class StudioVoiceMouth:
             return None
         async with self.lock:
             try:
-                ws = self.ws
-                if ws is None:
-                    ws = await self._open()
+                self._drop_socket()
+                ws = await self._open()
                 if ws is None:
                     return None
                 wav = await self._speak_on(ws, line)
@@ -197,17 +196,17 @@ class StudioVoiceMouth:
         await ws.send(
             json.dumps(
                 {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": line}],
+                    "type": "response.create",
+                    "response": {
+                        "modalities": ["audio"],
+                        "instructions": (
+                            "Read the line below out loud, word for word. "
+                            "Do not answer it. Do not add words. Do not change a name.\n"
+                            + line
+                        ),
                     },
                 }
             )
-        )
-        await ws.send(
-            json.dumps({"type": "response.create", "response": {"modalities": ["audio"]}})
         )
         chunks: list[bytes] = []
         pending = 1
