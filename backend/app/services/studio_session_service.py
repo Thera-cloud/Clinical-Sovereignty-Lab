@@ -844,14 +844,17 @@ _STOCK_CAPTION = re.compile(
     r")$",
     re.IGNORECASE,
 )
-# The second hearing engine writes this whole sentence, then repeats it,
-# on a clip with no speech. "thank you" alone is already stock.
-_STOCK_SENTENCE = re.compile(
+# Outros the hearing engines invent on a clip with no speech.
+# "okay", "yes", and "thank you" are not in here: a person says those.
+_HALLUCINATION_SENTENCE = re.compile(
     r"^(?:"
-    r"thank you(?: very much)?|"
-    r"thanks(?: for watching)?|"
+    r"thank you(?: very much| for watching| so much for watching)?|"
+    r"thanks(?: for watching| so much for watching)?|"
     r"bye(?: bye)?|goodbye|good bye|"
-    r"see you(?: next time)?|subscribe"
+    r"see you(?: next time| in the next video)?|"
+    r"(?:i'll |i will )see you(?: next time| in the next video)?|"
+    r"(?:please )?subscribe(?: to (?:my |our )?channel)?|"
+    r"subtitles by .+"
     r")$",
     re.IGNORECASE,
 )
@@ -869,7 +872,23 @@ def _line_is_human(line: str) -> bool:
 
 
 def _stock_sentence(core: str) -> bool:
-    return bool(_STOCK_CAPTION.match(core) or _STOCK_SENTENCE.match(core))
+    return bool(_HALLUCINATION_SENTENCE.match(core or ""))
+
+
+def strip_hallucinated_sentences(text: str) -> str:
+    """Drop invented outros. Keep a real sentence that shares the line."""
+    kept = []
+    for line in re.split(r"[\n]+", text or ""):
+        good = []
+        for sent in re.split(r"(?<=[.?!])\s+", line.strip()):
+            words = re.findall(r"[A-Za-z']+", sent)
+            core = " ".join(words).strip().lower()
+            if not sent.strip() or (core and _stock_sentence(core)):
+                continue
+            good.append(sent.strip())
+        if good:
+            kept.append(" ".join(good))
+    return " ".join(kept).strip()
 
 
 def caption_is_human(text: str) -> bool:
@@ -930,7 +949,7 @@ async def ingest_live_caption(
         len(audio or b""),
         str(report.get("provider") or "none"),
     )
-    text = text.strip()
+    text = strip_hallucinated_sentences(text)
     # Quiet clips come back as "Thank you." or "Bye." Drop them before
     # they are stored or answered. Only a human phrase continues.
     if (not text) or no_speech >= 0.6 or ratio >= 2.4 or (not caption_is_human(text)):

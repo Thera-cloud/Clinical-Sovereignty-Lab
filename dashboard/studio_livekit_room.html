@@ -176,10 +176,13 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   var THINK_LINE = 'Let me take a moment to gather that — I will come right back.';
   var thinkTimer = null, thinkBlob = null, thinkUrl = '';
   var listenOn = false, listenBuf = '', listenInterim = '', listenTimer = null;
-  var talkRec = null, talkSliceTimer = null, talkWatch = null;
-  var talkCtx = null, talkSource = null, talkMeter = null;
+  var talkCtx = null, talkSource = null, talkMeter = null, talkProc = null, talkMute = null;
+  var talkClip = null, talkBargeMs = 0;
   var TALK_SPEECH_RMS = 0.012;
+  var TALK_BARGE_RMS = 0.045;
   var TALK_MAX_MS = 24000;
+  var TALK_RATE = 16000;
+  var TALK_PREROLL_MS = 400;
   var capHold = {};
   var holdDraft = {id:0, text:'', event:'', reply:'', blob:null, abort:false, release:false, inflight:false, releaseText:'', releaseEvent:''};
   var turnQ = [], turnBusy = false, speakGen = 0;
@@ -1025,6 +1028,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       rememberLocalMic();
       mixShowAudio();
       rebindHostHear();
+      retargetTalkMic();
       setStatus(programStream
         ? 'Tape is this view. Little Nate can hear this microphone.'
         : 'Computer microphone is live for Little Nate.');
@@ -1362,6 +1366,9 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     if (/\b@nate\b|\bnate\b|\bco-host\b|\bcohost\b/.test(low)) return true;
     return false;
   }
+  function captionIsHallucination(core){
+    return /^(thank you( very much| for watching| so much for watching)?|thanks( for watching| so much for watching)?|bye( bye)?|goodbye|good bye|see you( next time| in the next video)?|(i'll |i will )see you( next time| in the next video)?|(please )?subscribe( to (my |our )?channel)?|subtitles by .+)$/.test(core);
+  }
   function captionIsHuman(blob){
     var lines = String(blob || '').split(/\n+/);
     var i, ok = 0;
@@ -1376,7 +1383,13 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       if (words.length < 2) return false;
       ok++;
     }
-    return ok > 0;
+    if (!ok) return false;
+    var flat = String(blob || '').replace(/^(HOST|CALLER):\s*/ig, ' ');
+    var sentences = flat.toLowerCase().split(/[.?!]+/).map(function(s){
+      return s.replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    }).filter(Boolean);
+    if (sentences.length && sentences.every(captionIsHallucination)) return false;
+    return true;
   }
   function shouldAskCaps(blob){
     if (!captionIsHuman(blob)) return false;
@@ -2380,10 +2393,13 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     if (intent && intent.kind === 'sound') { doSfx(intent.id); }
     else nateTurn(text, false, 'line');
   };
-  function armListenCommit(){
+  function armListenCommit(settled){
     if (listenTimer) clearTimeout(listenTimer);
     var live = ((listenBuf || '') + ' ' + (listenInterim || '')).replace(/\s+/g, ' ').trim();
     maybePrime(live, 'line');
+    // A Talk clip already waited out the pause. Do not add that wait again.
+    var wait = holdFloorMs(live);
+    if (settled && wait !== LISTEN_HOLD_MS) wait = SMART_TURN_MS;
     listenTimer = setTimeout(function(){
       listenTimer = null;
       var text = ((listenBuf || '') + ' ' + (listenInterim || '')).replace(/\s+/g, ' ').trim();
@@ -2393,7 +2409,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       if (nateSpeaking && !apologyPlaying) yieldForSpeaker();
       if (nateSpeaking || turnBusy || stillYielding()) {
         listenBuf = text;
-        if (listenOn) armListenCommit();
+        if (listenOn) armListenCommit(settled);
         return;
       }
       lastHeard = text;
@@ -2441,52 +2457,158 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     };
     try { rec.start(); } catch (e) {}
   }
-  function stopTalkWatch(){
-    if (talkWatch) { clearInterval(talkWatch); talkWatch = null; }
-  }
-  function talkRms(){
-    if (!talkMeter) return 0;
-    var buf = new Uint8Array(talkMeter.fftSize);
-    talkMeter.getByteTimeDomainData(buf);
-    var sum = 0;
-    for (var i = 0; i < buf.length; i++){
-      var v = (buf[i] - 128) / 128;
-      sum += v * v;
+  function encodeTalkWav(samples, rate){
+    var n = samples.length;
+    var buf = new ArrayBuffer(44 + n * 2);
+    var v = new DataView(buf);
+    function str(off, s){
+      for (var i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
     }
-    return Math.sqrt(sum / buf.length);
+    str(0, 'RIFF');
+    v.setUint32(4, 36 + n * 2, true);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    str(36, 'data');
+    v.setUint32(40, n * 2, true);
+    var o = 44;
+    for (var i = 0; i < n; i++){
+      var x = samples[i];
+      if (x > 1) x = 1;
+      if (x < -1) x = -1;
+      v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+      o += 2;
+    }
+    return new Blob([buf], {type: 'audio/wav'});
   }
-  function closeTalkMeter(){
-    stopTalkWatch();
-    try { if (talkSource) talkSource.disconnect(); } catch (e) {}
+  function releaseTalkGraph(){
+    try { if (talkProc) talkProc.onaudioprocess = null; } catch (e0) {}
+    try { if (talkProc) talkProc.disconnect(); } catch (e1) {}
+    try { if (talkMute) talkMute.disconnect(); } catch (e2) {}
+    try { if (talkSource) talkSource.disconnect(); } catch (e3) {}
+    talkProc = null;
+    talkMute = null;
     talkSource = null;
     talkMeter = null;
+  }
+  function closeTalkMeter(){
+    releaseTalkGraph();
+    talkClip = null;
+    talkBargeMs = 0;
     if (talkCtx) {
       var ctx = talkCtx;
       talkCtx = null;
       if (ctx.close) ctx.close().catch(function(){});
     }
   }
+  function finishTalkClip(openEnded){
+    var clip = talkClip;
+    talkClip = null;
+    if (!clip || !clip.heard || !clip.samples || clip.samples.length < 8) return;
+    if (!openEnded) speechEndedAt = Date.now() - LISTEN_SILENCE_MS;
+    var blob = encodeTalkWav(clip.samples, TALK_RATE);
+    if (!blob || blob.size < 400) return;
+    postTalkSlice(blob, openEnded);
+  }
   function openTalkMeter(stream){
     if (!talkCtx) talkCtx = new AudioContext();
     if (talkCtx.resume) talkCtx.resume().catch(function(){});
-    try { if (talkSource) talkSource.disconnect(); } catch (e) {}
+    releaseTalkGraph();
+    var ringMax = Math.max(1, Math.round(TALK_RATE * TALK_PREROLL_MS / 1000));
+    var ring = new Float32Array(ringMax);
+    var ringPos = 0, ringFull = false, phase = 0;
+    var step = talkCtx.sampleRate / TALK_RATE;
     talkMeter = talkCtx.createAnalyser();
     talkMeter.fftSize = 2048;
     talkSource = talkCtx.createMediaStreamSource(stream);
+    talkProc = talkCtx.createScriptProcessor(2048, 1, 1);
+    talkMute = talkCtx.createGain();
+    talkMute.gain.value = 0;
     talkSource.connect(talkMeter);
+    talkSource.connect(talkProc);
+    talkProc.connect(talkMute);
+    talkMute.connect(talkCtx.destination);
+    function copyRing(){
+      var n = ringFull ? ring.length : ringPos;
+      var out = new Array(n);
+      if (!ringFull) {
+        for (var a = 0; a < n; a++) out[a] = ring[a];
+        return out;
+      }
+      var first = ring.length - ringPos;
+      for (var b = 0; b < first; b++) out[b] = ring[ringPos + b];
+      for (var c = 0; c < ringPos; c++) out[first + c] = ring[c];
+      return out;
+    }
+    talkProc.onaudioprocess = function(ev){
+      if (!listenOn) return;
+      var input = ev.inputBuffer.getChannelData(0);
+      var down = [];
+      var i = phase;
+      while (i < input.length) {
+        down.push(input[i | 0]);
+        i += step;
+      }
+      phase = i - input.length;
+      if (!down.length) return;
+      var sum = 0;
+      for (var d = 0; d < down.length; d++) sum += down[d] * down[d];
+      var rms = Math.sqrt(sum / down.length);
+      var now = Date.now();
+      var blockMs = (down.length / TALK_RATE) * 1000;
+      // Loud speech over Nate yields immediately. A quiet clip still ends
+      // on its own pause, so a normal voice can interrupt too.
+      if (nateSpeaking && rms >= TALK_BARGE_RMS) {
+        talkBargeMs += blockMs;
+        if (talkBargeMs >= 400 && !apologyPlaying) {
+          talkBargeMs = 0;
+          yieldForSpeaker();
+        }
+      } else {
+        talkBargeMs = 0;
+      }
+      var openAt = (nateSpeaking && (programStream || apologyPlaying)) ? TALK_BARGE_RMS : TALK_SPEECH_RMS;
+      if (!talkClip && rms >= openAt) {
+        talkClip = {samples: copyRing(), started: now, loud: 0, heard: false, quietSince: 0};
+      }
+      for (var p = 0; p < down.length; p++) {
+        ring[ringPos] = down[p];
+        ringPos += 1;
+        if (ringPos >= ring.length) { ringPos = 0; ringFull = true; }
+      }
+      if (!talkClip) return;
+      var clip = talkClip;
+      for (var q = 0; q < down.length; q++) clip.samples.push(down[q]);
+      if (rms >= TALK_SPEECH_RMS) {
+        clip.loud += 1;
+        clip.quietSince = 0;
+        if (clip.loud >= 2) clip.heard = true;
+        if (clip.heard && now - clip.started >= TALK_MAX_MS) finishTalkClip(true);
+        return;
+      }
+      if (!clip.heard) {
+        if (now - clip.started >= 1200) talkClip = null;
+        return;
+      }
+      if (!clip.quietSince) clip.quietSince = now;
+      if (now - clip.quietSince >= LISTEN_SILENCE_MS) finishTalkClip(false);
+    };
   }
   function stopTalkMic(){
-    if (talkSliceTimer) { clearTimeout(talkSliceTimer); talkSliceTimer = null; }
-    var recd = talkRec;
-    talkRec = null;
-    stopTalkWatch();
-    try { if (recd && recd.state === 'recording') recd.stop(); } catch (e) {}
+    talkClip = null;
+    talkBargeMs = 0;
     closeTalkMeter();
   }
-  function postTalkSlice(blob){
+  function postTalkSlice(blob, openEnded){
     if (!listenOn || guest || !cfg.session || !cfg.token || !blob) return;
     var fd = new FormData();
-    fd.append('file', blob, 'talk.webm');
+    fd.append('file', blob, 'talk.wav');
     fd.append('speaker', 'host');
     fd.append('identity', (room && room.localParticipant && room.localParticipant.identity) || '');
     fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/cohost/caption', {
@@ -2502,104 +2624,37 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       lastHeard = listenBuf;
       if (nateSpeaking && !apologyPlaying) yieldForSpeaker();
       else if (stillYielding()) yieldQuietUntil = Date.now() + LISTEN_HOLD_MS;
-      armListenCommit();
+      if (!openEnded) armListenCommit(true);
     }).catch(function(){});
   }
-  function beginTalkRec(stream, mime){
-    var recd;
-    try { recd = mime ? new MediaRecorder(stream, {mimeType: mime}) : new MediaRecorder(stream); }
-    catch (e) {
-      setStatus('Talk could not open this microphone. Type the line.');
-      return;
-    }
-    talkRec = recd;
-    recd._heard = false;
-    recd._drop = false;
-    recd.ondataavailable = function(ev){
-      if (!listenOn || recd._drop || !recd._heard || !ev.data || ev.data.size < 400) return;
-      postTalkSlice(ev.data);
-    };
-    recd.onstop = function(){
-      if (talkRec === recd) talkRec = null;
-      if (listenOn) watchTalkIdle(stream, mime);
-    };
-    try { recd.start(); }
-    catch (e) {
-      talkRec = null;
-      setStatus('Talk could not open this microphone. Type the line.');
-      return;
-    }
-    var quietSince = 0, started = Date.now(), loud = 0;
-    talkWatch = setInterval(function(){
-      if (!listenOn || talkRec !== recd) { stopTalkWatch(); return; }
-      var now = Date.now();
-      if (talkRms() >= TALK_SPEECH_RMS) {
-        loud += 1;
-        quietSince = 0;
-        if (loud >= 2) recd._heard = true;
-        if (!nateSpeaking && recd._heard && now - started >= TALK_MAX_MS) {
-          stopTalkWatch();
-          try { if (recd.state === 'recording') recd.stop(); } catch (e3) {}
-        }
-        return;
-      }
-      if (nateSpeaking) return;
-      if (!recd._heard) {
-        if (now - started >= 1200) {
-          recd._drop = true;
-          stopTalkWatch();
-          try { if (recd.state === 'recording') recd.stop(); } catch (e4) {}
-        }
-        return;
-      }
-      if (!quietSince) quietSince = now;
-      if (now - quietSince >= LISTEN_SILENCE_MS) {
-        stopTalkWatch();
-        try { if (recd.state === 'recording') recd.stop(); } catch (e5) {}
-      }
-    }, 100);
+  function hostTalkStream(){
+    rememberLocalMic();
+    var id = room && room.localParticipant && room.localParticipant.identity;
+    var mst = id && audioTracks[id];
+    if (!mst || mst.readyState === 'ended') return null;
+    return new MediaStream([mst]);
   }
-  function watchTalkIdle(stream, mime){
-    stopTalkWatch();
-    if (!listenOn || talkRec) return;
-    talkWatch = setInterval(function(){
-      if (!listenOn) { stopTalkWatch(); return; }
-      if (talkRec) return;
-      if (talkRms() >= TALK_SPEECH_RMS) {
-        stopTalkWatch();
-        beginTalkRec(stream, mime);
-      }
-    }, 100);
+  function retargetTalkMic(){
+    if (!listenOn || guest) return;
+    var stream = hostTalkStream();
+    if (!stream) {
+      setStatus('Talk cannot hear the Mic menu. Pick the Mac microphone, then tap Talk.');
+      return;
+    }
+    var id = room && room.localParticipant && room.localParticipant.identity;
+    if (id) stopCap(id);
+    try { openTalkMeter(stream); }
+    catch (e) { setStatus('Talk could not open this microphone. Type the line.'); }
   }
   function startTalkMic(){
     // Safari captions the host mic on the default device. Talk records the Mic menu track.
-    // One clip per pause. A 2s clock was cutting the sentence and
-    // sending Whisper thirty clips a minute.
+    // One clip per pause, with a short pre-roll so the first syllable is kept.
     if (!listenOn || guest) return;
     if (!room || !room.localParticipant) {
       setStatus('Talk needs the live microphone. Unmute, then tap Talk.');
       return;
     }
-    rememberLocalMic();
-    var id = room.localParticipant.identity;
-    var mst = audioTracks[id];
-    if (!mst || mst.readyState === 'ended') {
-      setStatus('Talk cannot hear the Mic menu. Pick the Mac microphone, then tap Talk.');
-      return;
-    }
-    stopCap(id);
-    var stream = new MediaStream([mst]);
-    var mime = '';
-    try {
-      if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mime = 'audio/webm;codecs=opus';
-      else if (MediaRecorder.isTypeSupported('audio/webm')) mime = 'audio/webm';
-    } catch (e) {}
-    try { openTalkMeter(stream); }
-    catch (e) {
-      setStatus('Talk could not open this microphone. Type the line.');
-      return;
-    }
-    watchTalkIdle(stream, mime);
+    retargetTalkMic();
   }
   document.getElementById('btnTalk').onclick = function(){
     var btn = this;
@@ -2668,7 +2723,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       ? room.localParticipant.setMicrophoneEnabled(true, micConstraints())
       : room.localParticipant.setMicrophoneEnabled(false);
     req.then(function(){
-      if (micOn){ rememberLocalMic(); mixShowAudio(); rebindHostHear(); }
+      if (micOn){ rememberLocalMic(); mixShowAudio(); rebindHostHear(); retargetTalkMic(); }
     }).catch(function(){
       if (micOn) setStatus('Unmute failed — pick the computer microphone.');
     });

@@ -39,7 +39,11 @@ _WORKERS_STT_LOCK = asyncio.Lock()
 _STT_MIN_INTERVAL_S = float(os.getenv("WHISPER_MIN_INTERVAL_S", "1.25"))
 _STT_LAST_AT = 0.0
 _STT_MAX_RETRIES = int(os.getenv("WHISPER_MAX_RETRIES", "3"))
-_WORKERS_STT_TIMEOUT_S = 8.0
+# A 7s speech clip took 7.9s. 8s was cutting the reply off.
+_WORKERS_STT_TIMEOUT_S = 20.0
+_WORKERS_STT_MAX_BYTES = 3_000_000
+_workers_waiting = False
+_FALLBACK_HTTP = {429, 500, 502, 503, 504}
 
 
 def is_whisper_configured() -> bool:
@@ -180,24 +184,62 @@ def _workers_whisper_url() -> str:
     )
 
 
+def _workers_signals(text: str) -> dict:
+    """This engine returns no silence score. Estimate one from the text.
+
+    Non-Latin text and a line that repeats itself are treated as no speech.
+    The studio caption log is the record that audio was sent to Cloudflare.
+    The bytes are not written to disk or the database.
+    """
+    letters = [ch for ch in text if ch.isalpha()]
+    latin = sum(1 for ch in letters if "a" <= ch.lower() <= "z")
+    no_speech = 0.0
+    if not letters or (latin / len(letters)) < 0.5:
+        no_speech = 0.95
+    words = re.findall(r"[a-z']+", text.lower())
+    ratio = (len(words) / len(set(words))) if words else 0.0
+    if len(words) >= 8 and ratio >= 2.4:
+        no_speech = max(no_speech, 0.9)
+    return {
+        "text": text,
+        "no_speech_prob": round(no_speech, 3),
+        "compression_ratio": round(ratio, 3),
+        "provider": "workers_ai",
+    }
+
+
 async def _workers_whisper_report(
     audio_data: bytes,
     content_type: str = "audio/webm",
 ) -> Optional[dict]:
-    """One refused Azure clip. A second clip waits, it does not pile on.
+    """Azure refused this clip, so Cloudflare Whisper hears it.
 
-    This engine has no silence score. A quiet clip comes back as a long
-    "Thank you very much" loop, so the caption gate has to drop that text.
-    The call is capped at 8s: the silence loop took 14s and must not hold
-    the reply.
+    One clip may be in flight and one may wait. A third is dropped so a
+    burst cannot pile up. Audio goes to Cloudflare only, and is not stored.
     """
+    global _workers_waiting
     token = (os.getenv("WORKERS_AI_TOKEN") or "").strip()
     url = _workers_whisper_url()
-    if not token or not url or not audio_data or len(audio_data) > 1_500_000:
+    if not token or not url or not audio_data:
+        return None
+    if len(audio_data) > _WORKERS_STT_MAX_BYTES:
+        _logger.warning("Whisper workers fallback skipped: clip too large")
+        return None
+    if _WORKERS_STT_LOCK.locked() and _workers_waiting:
+        _logger.warning("Whisper workers fallback dropped: one clip is already waiting")
         return None
     if _WORKERS_STT_LOCK.locked():
+        _workers_waiting = True
+    acquired = False
+    try:
+        await asyncio.wait_for(_WORKERS_STT_LOCK.acquire(), _WORKERS_STT_TIMEOUT_S)
+        acquired = True
+    except asyncio.TimeoutError:
+        _logger.warning("Whisper workers fallback dropped: wait expired")
         return None
-    async with _WORKERS_STT_LOCK:
+    finally:
+        _workers_waiting = False
+    try:
         try:
             async with httpx.AsyncClient(timeout=_WORKERS_STT_TIMEOUT_S) as client:
                 resp = await client.post(
@@ -206,30 +248,30 @@ async def _workers_whisper_report(
                         "Authorization": f"Bearer {token}",
                         "Content-Type": "application/json",
                     },
-                    json={"audio": list(audio_data)},
+                    json={"audio": list(audio_data), "language": "en"},
                 )
         except Exception as exc:
             _logger.warning("Whisper workers fallback failed: %s", type(exc).__name__)
             return None
-    if resp.status_code != 200:
-        _logger.warning("Whisper workers fallback HTTP %s", resp.status_code)
-        return None
-    try:
-        data = resp.json()
-    except Exception:
-        return None
-    result = data.get("result") if isinstance(data, dict) else None
-    if not isinstance(result, dict):
-        return None
-    text = str(result.get("text") or "").strip()
-    if not text:
-        return None
-    return {
-        "text": text,
-        "no_speech_prob": 0.0,
-        "compression_ratio": 0.0,
-        "provider": "workers_ai",
-    }
+        if resp.status_code != 200:
+            _logger.warning("Whisper workers fallback HTTP %s", resp.status_code)
+            return None
+        try:
+            data = resp.json()
+        except Exception:
+            return None
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            return None
+        text = str(result.get("text") or "").strip()
+        if not text:
+            return None
+        heard = _workers_signals(text)
+        _logger.warning("Whisper workers fallback used chars=%d", len(text))
+        return heard
+    finally:
+        if acquired:
+            _WORKERS_STT_LOCK.release()
 
 
 def _speech_metrics(payload: dict) -> dict:
@@ -306,6 +348,7 @@ async def transcribe_report(
             except (TypeError, ValueError):
                 pass
         refused = 0
+        transport_failed = False
         try:
             async with httpx.AsyncClient(timeout=http_timeout) as client:
                 resp = await client.post(
@@ -315,16 +358,10 @@ async def transcribe_report(
                 )
             _STT_LAST_AT = time.monotonic()
         except Exception as exc:
-            _logger.warning("Whisper STT report failed: %s", exc)
-            return None
-        if resp.status_code != 200:
-            refused = resp.status_code
-            _logger.warning(
-                "Whisper STT failed: HTTP %s — %s",
-                resp.status_code,
-                (resp.text or "")[:200],
-            )
-        else:
+            _logger.warning("Whisper STT report failed: %s", type(exc).__name__)
+            transport_failed = True
+            resp = None
+        if not transport_failed and resp is not None and resp.status_code == 200:
             body = (resp.text or "").strip()
             if not body:
                 return None
@@ -334,10 +371,16 @@ async def transcribe_report(
                 heard = {"text": body, "no_speech_prob": 0.0, "compression_ratio": 0.0}
             heard["provider"] = "azure"
             return heard
-    if refused == 429:
+        if not transport_failed and resp is not None:
+            refused = resp.status_code
+            _logger.warning(
+                "Whisper STT failed: HTTP %s — %s",
+                resp.status_code,
+                (resp.text or "")[:200],
+            )
+    if transport_failed or refused in _FALLBACK_HTTP:
         fallback = await _workers_whisper_report(audio_data, content_type)
         if fallback:
-            _logger.info("Whisper workers fallback chars=%d", len(fallback.get("text") or ""))
             return fallback
     return None
 
