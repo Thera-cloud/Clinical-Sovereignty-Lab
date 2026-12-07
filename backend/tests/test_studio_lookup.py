@@ -13,3 +13,10 @@ def test_a_bare_lookup_uses_the_topic_just_discussed():
     named = lookup_query("lookup-test", "search the county budget hearing")
     assert "county budget" in named
     assert "look that up" not in named
+    asked = lookup_query(
+        "lookup-test",
+        "search up theEmma AI from Naunce Labs abd give me a report about her and compare it to you.",
+    )
+    assert "Emma" in asked and "Naunce" in asked
+    assert "report" not in asked.lower()
+    assert "compare" not in asked.lower()

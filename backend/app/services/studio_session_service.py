@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import logging
+import math
 import re
 import secrets
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict
@@ -917,6 +920,52 @@ def caption_should_ask(blob: str) -> bool:
     return len(words) >= 8
 
 
+def prepare_caption_audio(audio: bytes, content_type: str) -> tuple:
+    """Name a wav by its header, and lift a quiet one so Whisper can hear the words.
+
+    A quiet clip comes back as "Thank you for watching." The samples are scaled
+    up before that call. The bytes are not stored.
+    """
+    raw = audio or b""
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    peak = 0.0
+    rms = 0.0
+    if len(raw) > 44 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        ctype = "audio/wav"
+        pcm = array.array("h")
+        body = raw[44: 44 + ((len(raw) - 44) // 2) * 2]
+        try:
+            pcm.frombytes(body)
+        except Exception:
+            pcm = array.array("h")
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        if pcm:
+            peak_i = 0
+            acc = 0
+            for sample in pcm:
+                mag = sample if sample >= 0 else -sample
+                if mag > peak_i:
+                    peak_i = mag
+                acc += sample * sample
+            peak = peak_i / 32768.0
+            rms = math.sqrt(acc / len(pcm)) / 32768.0
+            if 0.02 <= peak < 0.45:
+                gain = 0.7 / peak
+                lifted = array.array("h")
+                for sample in pcm:
+                    value = int(sample * gain)
+                    if value > 32767:
+                        value = 32767
+                    elif value < -32768:
+                        value = -32768
+                    lifted.append(value)
+                if sys.byteorder != "little":
+                    lifted.byteswap()
+                raw = raw[:44] + lifted.tobytes()
+    return raw, (ctype or "audio/webm"), peak, rms
+
+
 async def ingest_live_caption(
     audio: bytes,
     speaker: str = "host",
@@ -926,7 +975,7 @@ async def ingest_live_caption(
     db_pool=None,
 ) -> Dict[str, Any]:
     role = "caller" if (speaker or "").strip().lower() == "caller" else "host"
-    ctype = (content_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+    audio, ctype, peak, rms = prepare_caption_audio(audio, content_type)
     if not audio or len(audio) < 400:
         return {"ok": False, "reason": "no_speech", "speaker": role}
     text = ""
@@ -948,10 +997,12 @@ async def ingest_live_caption(
         logger.warning("studio caption stt skipped: %s", exc)
         text, no_speech, ratio = "", 1.0, 0.0
     logger.info(
-        "studio caption whisper_ms=%d bytes=%d provider=%s",
+        "studio caption whisper_ms=%d bytes=%d provider=%s peak=%.3f rms=%.3f",
         round((time.monotonic() - heard) * 1000),
         len(audio or b""),
         str(report.get("provider") or "none"),
+        peak,
+        rms,
     )
     raw = text
     text = strip_hallucinated_sentences(text)

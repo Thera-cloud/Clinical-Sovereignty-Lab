@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, List
+
+logger = logging.getLogger("studio_session")
 
 _SHOWS: Dict[str, Dict[str, Any]] = {}
 
@@ -18,7 +21,7 @@ _AMBIG = re.compile(r"^(?:that|it|this|he|she|they|those|the one|the other)\b", 
 _LOOKUP = re.compile(
     r"\b(?:"
     r"look (?:that |it |this |the topic )?up|look into|look online|"
-    r"search(?: for| online)?|google|find out|check online|pull up|"
+    r"search(?: up| for| online)?|google|find out|check online|pull up|"
     r"get (?:me )?current|get in alignment|align with|"
     r"what(?:'s| is) the latest|who is|what is|when did|where is"
     r")\b",
@@ -27,7 +30,7 @@ _LOOKUP = re.compile(
 _ASK_STRIP = re.compile(
     r"(?i)\b(?:please |nate[, ]+|can you |could you |would you |i want you to )*"
     r"(?:look (?:that |it |this |the topic )?up|look into|look online|"
-    r"search(?: for| online)?|google|find out|check online|pull up|"
+    r"search(?: up| for| online)?|google|find out|check online|pull up|"
     r"get (?:me )?current(?: on)?|get in alignment with|align with|"
     r"what(?:'s| is) the latest(?: on)?)"
     r"\b[\s:,-]*"
@@ -150,7 +153,13 @@ def needs_lookup(speaker: str, text: str) -> bool:
 def lookup_query(session_id: str, text: str) -> str:
     """The thing to search. A bare 'look that up' uses the topic already on the table."""
     blob = re.sub(r"(?i)^(?:host|caller)\s*:\s*", "", (text or "").strip())
+    blob = re.sub(r"([a-z])([A-Z])", r"\1 \2", blob)
     rest = " ".join(_ASK_STRIP.sub(" ", blob).split()).strip(" .?-")
+    rest = re.sub(
+        r"(?i)\s+\b(?:abd|and)\s+(?:give|compare|tell|make|write|do)\b.*$",
+        "",
+        rest,
+    ).strip(" .?-")
     if rest and not _BARE.match(rest):
         return _clip(rest, 180)
     state = read_show(session_id)
@@ -220,7 +229,8 @@ def turn_block(
     elif looked:
         lines.append(
             "The host asked you to check online. Nothing fresh came back. "
-            "Say that in one breath. Do not invent a source."
+            "Say that in one breath. Repeat every name in their line exactly as written. "
+            "Do not replace a name, lab, or product with a different one. Do not invent a source."
         )
     if state["citations"]:
         titles = ", ".join(c["title"] for c in state["citations"][-3:])
@@ -243,6 +253,9 @@ async def fresh_notes(query: str) -> List[Dict[str, str]]:
         )
     except Exception:
         return []
+    if not (out or {}).get("results"):
+        reason = str((out or {}).get("error") or "none")[:60]
+        logger.info("studio search empty reason=%s", reason)
     rows = []
     for item in (out or {}).get("results") or []:
         if not isinstance(item, dict):

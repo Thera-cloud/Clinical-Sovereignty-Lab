@@ -187,6 +187,25 @@ def test_a_real_sentence_survives_a_high_silence_score(monkeypatch):
     assert dropped["reason"] == "no_speech"
 
 
+def test_a_quiet_wav_is_lifted_before_it_is_heard():
+    import array
+    from app.services.studio_session_service import prepare_caption_audio
+
+    pcm = array.array("h", [800, -800, 400, -400] * 120)
+    body = pcm.tobytes()
+    header = b"RIFF" + (36 + len(body)).to_bytes(4, "little") + b"WAVEfmt "
+    header += (16).to_bytes(4, "little") + (1).to_bytes(2, "little")
+    header += (1).to_bytes(2, "little") + (16000).to_bytes(4, "little")
+    header += (32000).to_bytes(4, "little") + (2).to_bytes(2, "little")
+    header += (16).to_bytes(2, "little") + b"data" + len(body).to_bytes(4, "little")
+    lifted, ctype, peak, _rms = prepare_caption_audio(header + body, "application/octet-stream")
+    assert ctype == "audio/wav"
+    assert peak < 0.45
+    heard = array.array("h")
+    heard.frombytes(lifted[44:])
+    assert max(abs(s) for s in heard) > 800
+
+
 def test_stock_loop_is_not_a_human_line():
     loop = "Thank you very much. " * 8
     assert caption_is_human(loop) is False
