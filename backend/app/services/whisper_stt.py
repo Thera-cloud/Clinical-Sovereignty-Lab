@@ -12,6 +12,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import time
 from typing import Optional
 
@@ -34,9 +35,11 @@ _API_VERSION = os.getenv("AZURE_WHISPER_API_VERSION", "2024-06-01")
 
 # QUANTUM-CRYSTAL-ARCH — serialize Whisper to avoid S0 429 storms (LN-Observer)
 _STT_LOCK = asyncio.Lock()
+_WORKERS_STT_LOCK = asyncio.Lock()
 _STT_MIN_INTERVAL_S = float(os.getenv("WHISPER_MIN_INTERVAL_S", "1.25"))
 _STT_LAST_AT = 0.0
 _STT_MAX_RETRIES = int(os.getenv("WHISPER_MAX_RETRIES", "3"))
+_WORKERS_STT_TIMEOUT_S = 8.0
 
 
 def is_whisper_configured() -> bool:
@@ -163,6 +166,72 @@ async def transcribe(
         return None
 
 
+def _workers_whisper_url() -> str:
+    """Hearing model, not the chat completions address."""
+    account = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    if not account:
+        match = re.search(r"/accounts/([^/]+)/ai/", os.getenv("WORKERS_AI_URL") or "")
+        account = match.group(1) if match else ""
+    if not account:
+        return ""
+    return (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{account}/ai/run/@cf/openai/whisper"
+    )
+
+
+async def _workers_whisper_report(
+    audio_data: bytes,
+    content_type: str = "audio/webm",
+) -> Optional[dict]:
+    """One refused Azure clip. A second clip waits, it does not pile on.
+
+    This engine has no silence score. A quiet clip comes back as a long
+    "Thank you very much" loop, so the caption gate has to drop that text.
+    The call is capped at 8s: the silence loop took 14s and must not hold
+    the reply.
+    """
+    token = (os.getenv("WORKERS_AI_TOKEN") or "").strip()
+    url = _workers_whisper_url()
+    if not token or not url or not audio_data or len(audio_data) > 1_500_000:
+        return None
+    if _WORKERS_STT_LOCK.locked():
+        return None
+    async with _WORKERS_STT_LOCK:
+        try:
+            async with httpx.AsyncClient(timeout=_WORKERS_STT_TIMEOUT_S) as client:
+                resp = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"audio": list(audio_data)},
+                )
+        except Exception as exc:
+            _logger.warning("Whisper workers fallback failed: %s", type(exc).__name__)
+            return None
+    if resp.status_code != 200:
+        _logger.warning("Whisper workers fallback HTTP %s", resp.status_code)
+        return None
+    try:
+        data = resp.json()
+    except Exception:
+        return None
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        return None
+    text = str(result.get("text") or "").strip()
+    if not text:
+        return None
+    return {
+        "text": text,
+        "no_speech_prob": 0.0,
+        "compression_ratio": 0.0,
+        "provider": "workers_ai",
+    }
+
+
 def _speech_metrics(payload: dict) -> dict:
     """Pull the transcript plus the signals that mark a non-speech clip."""
     text = str(payload.get("text") or "").strip()
@@ -236,6 +305,7 @@ async def transcribe_report(
                 http_timeout = max(8.0, float(timeout_s))
             except (TypeError, ValueError):
                 pass
+        refused = 0
         try:
             async with httpx.AsyncClient(timeout=http_timeout) as client:
                 resp = await client.post(
@@ -248,19 +318,28 @@ async def transcribe_report(
             _logger.warning("Whisper STT report failed: %s", exc)
             return None
         if resp.status_code != 200:
+            refused = resp.status_code
             _logger.warning(
                 "Whisper STT failed: HTTP %s — %s",
                 resp.status_code,
                 (resp.text or "")[:200],
             )
-            return None
-        body = (resp.text or "").strip()
-        if not body:
-            return None
-        try:
-            return _speech_metrics(json.loads(body))
-        except Exception:
-            return {"text": body, "no_speech_prob": 0.0, "compression_ratio": 0.0}
+        else:
+            body = (resp.text or "").strip()
+            if not body:
+                return None
+            try:
+                heard = _speech_metrics(json.loads(body))
+            except Exception:
+                heard = {"text": body, "no_speech_prob": 0.0, "compression_ratio": 0.0}
+            heard["provider"] = "azure"
+            return heard
+    if refused == 429:
+        fallback = await _workers_whisper_report(audio_data, content_type)
+        if fallback:
+            _logger.info("Whisper workers fallback chars=%d", len(fallback.get("text") or ""))
+            return fallback
+    return None
 
 
 async def transcribe_chunked(

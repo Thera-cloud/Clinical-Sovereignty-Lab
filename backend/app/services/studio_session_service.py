@@ -844,6 +844,17 @@ _STOCK_CAPTION = re.compile(
     r")$",
     re.IGNORECASE,
 )
+# The second hearing engine writes this whole sentence, then repeats it,
+# on a clip with no speech. "thank you" alone is already stock.
+_STOCK_SENTENCE = re.compile(
+    r"^(?:"
+    r"thank you(?: very much)?|"
+    r"thanks(?: for watching)?|"
+    r"bye(?: bye)?|goodbye|good bye|"
+    r"see you(?: next time)?|subscribe"
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def _line_is_human(line: str) -> bool:
@@ -857,10 +868,20 @@ def _line_is_human(line: str) -> bool:
     return len(words) >= 2
 
 
+def _stock_sentence(core: str) -> bool:
+    return bool(_STOCK_CAPTION.match(core) or _STOCK_SENTENCE.match(core))
+
+
 def caption_is_human(text: str) -> bool:
     """True only when every line is a human phrase, not a Whisper stock line."""
     parts = [p.strip() for p in re.split(r"[\n]+", text or "") if p.strip()]
-    return bool(parts) and all(_line_is_human(p) for p in parts)
+    if not parts or not all(_line_is_human(p) for p in parts):
+        return False
+    flat = re.sub(r"\s+", " ", " ".join(parts)).strip().lower()
+    chunks = [c.strip(" ,") for c in re.split(r"[.?!]+", flat) if c.strip(" ,")]
+    if chunks and all(_stock_sentence(c) for c in chunks):
+        return False
+    return True
 
 
 def caption_should_ask(blob: str) -> bool:
@@ -886,6 +907,7 @@ async def ingest_live_caption(
     if not audio or len(audio) < 400:
         return {"ok": False, "reason": "no_speech", "speaker": role}
     text = ""
+    report = {}
     heard = time.monotonic()
     try:
         from app.services.whisper_stt import transcribe_report
@@ -903,9 +925,10 @@ async def ingest_live_caption(
         logger.warning("studio caption stt skipped: %s", exc)
         text, no_speech, ratio = "", 1.0, 0.0
     logger.info(
-        "studio caption whisper_ms=%d bytes=%d",
+        "studio caption whisper_ms=%d bytes=%d provider=%s",
         round((time.monotonic() - heard) * 1000),
         len(audio or b""),
+        str(report.get("provider") or "none"),
     )
     text = text.strip()
     # Quiet clips come back as "Thank you." or "Bye." Drop them before
