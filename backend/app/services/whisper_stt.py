@@ -279,9 +279,13 @@ def _speech_metrics(payload: dict) -> dict:
     text = str(payload.get("text") or "").strip()
     probs = []
     ratios = []
+    parts = []
     for seg in payload.get("segments") or []:
         if not isinstance(seg, dict):
             continue
+        bit = str(seg.get("text") or "").strip()
+        if bit:
+            parts.append(bit)
         if seg.get("no_speech_prob") is not None:
             try:
                 probs.append(float(seg["no_speech_prob"]))
@@ -294,6 +298,8 @@ def _speech_metrics(payload: dict) -> dict:
                 pass
     no_speech = (sum(probs) / len(probs)) if probs else 0.0
     ratio = max(ratios) if ratios else 0.0
+    if not text and parts:
+        text = " ".join(parts).strip()
     return {"text": text, "no_speech_prob": no_speech, "compression_ratio": ratio}
 
 

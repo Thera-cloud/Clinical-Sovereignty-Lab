@@ -667,6 +667,7 @@ async def cohost_turn(
         apply_turn,
         fresh_notes,
         interpret,
+        lookup_query,
         needs_lookup,
         note_citations,
         turn_block,
@@ -674,8 +675,10 @@ async def cohost_turn(
 
     move = interpret(sid, speaker or "host", blob)
     fresh = ""
-    if needs_lookup(speaker or "host", blob):
-        found = await fresh_notes(blob)
+    looked = needs_lookup(speaker or "host", blob)
+    if looked:
+        found = await fresh_notes(lookup_query(sid, blob))
+        logger.info("studio lookup results=%d", len(found or []))
         if found:
             note_citations(sid, found)
             fresh = "\n".join(
@@ -697,6 +700,7 @@ async def cohost_turn(
         share_seen=bool(can_see and jpeg),
         share_note=share_n,
         fresh=fresh,
+        looked=looked,
     )
     if kind == "open":
         prefix = (
@@ -949,10 +953,26 @@ async def ingest_live_caption(
         len(audio or b""),
         str(report.get("provider") or "none"),
     )
+    raw = text
     text = strip_hallucinated_sentences(text)
     # Quiet clips come back as "Thank you." or "Bye." Drop them before
-    # they are stored or answered. Only a human phrase continues.
-    if (not text) or no_speech >= 0.6 or ratio >= 2.4 or (not caption_is_human(text)):
+    # they are stored or answered. A finished human sentence is kept
+    # even when the silence score is high: a long pause in a real line
+    # was being thrown away, and Nate then said nothing.
+    words = re.findall(r"[A-Za-z']+", text or "")
+    human = bool(text) and caption_is_human(text)
+    closed = bool(re.search(r"[.?!][\"']?\s*$", (text or "").strip()))
+    sure = human and (closed or len(words) >= 6)
+    if (not human) or ((no_speech >= 0.6 or ratio >= 2.4) and not sure):
+        logger.info(
+            "studio caption dropped human=%s words=%d no_speech=%.2f ratio=%.2f raw_chars=%d preview=%s",
+            human,
+            len(words),
+            no_speech,
+            ratio,
+            len(raw or ""),
+            (raw or "")[:80].replace("\n", " "),
+        )
         return {"ok": False, "reason": "no_speech", "speaker": role}
     who = "CALLER" if role == "caller" else "HOST"
     if session_id:

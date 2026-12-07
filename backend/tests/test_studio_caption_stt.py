@@ -163,6 +163,30 @@ def test_repeated_and_non_latin_text_is_not_speech():
     assert said["provider"] == "workers_ai"
 
 
+def test_a_real_sentence_survives_a_high_silence_score(monkeypatch):
+    import app.services.studio_session_service as sess
+
+    box = {
+        "text": "Can you hear me now? I want to talk about the week.",
+        "no_speech_prob": 0.86,
+        "compression_ratio": 2.8,
+    }
+
+    async def fake(audio, content_type="", fail_fast=True, timeout_s=None):
+        return dict(box, provider="azure")
+
+    monkeypatch.setattr("app.services.whisper_stt.transcribe_report", fake)
+    kept = asyncio.run(sess.ingest_live_caption(b"z" * 800, session_id=""))
+    assert kept["ok"] is True
+    assert "hear me" in kept["text"]
+    box["text"] = "Hello there"
+    box["no_speech_prob"] = 0.9
+    box["compression_ratio"] = 1.1
+    dropped = asyncio.run(sess.ingest_live_caption(b"z" * 800, session_id=""))
+    assert dropped["ok"] is False
+    assert dropped["reason"] == "no_speech"
+
+
 def test_stock_loop_is_not_a_human_line():
     loop = "Thank you very much. " * 8
     assert caption_is_human(loop) is False

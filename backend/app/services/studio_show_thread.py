@@ -16,8 +16,26 @@ _BACK = re.compile(r"\b(?:back to|earlier|you said|go back|we were talking)\b", 
 _PIVOT = re.compile(r"\b(?:anyway|different question|switch gears|new topic|instead)\b", re.I)
 _AMBIG = re.compile(r"^(?:that|it|this|he|she|they|those|the one|the other)\b", re.I)
 _LOOKUP = re.compile(
-    r"\b(?:look (?:that |it |this )?up|search|who is|what is|when did|where is)\b",
+    r"\b(?:"
+    r"look (?:that |it |this |the topic )?up|look into|look online|"
+    r"search(?: for| online)?|google|find out|check online|pull up|"
+    r"get (?:me )?current|get in alignment|align with|"
+    r"what(?:'s| is) the latest|who is|what is|when did|where is"
+    r")\b",
     re.I,
+)
+_ASK_STRIP = re.compile(
+    r"(?i)\b(?:please |nate[, ]+|can you |could you |would you |i want you to )*"
+    r"(?:look (?:that |it |this |the topic )?up|look into|look online|"
+    r"search(?: for| online)?|google|find out|check online|pull up|"
+    r"get (?:me )?current(?: on)?|get in alignment with|align with|"
+    r"what(?:'s| is) the latest(?: on)?)"
+    r"\b[\s:,-]*"
+)
+_BARE = re.compile(
+    r"(?i)^(that|it|this|the topic|topics discussed|"
+    r"what we (?:just |were |have been )?(?:said|discussed|talked about|talking about|discussing)|"
+    r"the discussion|the conversation)$"
 )
 
 
@@ -129,6 +147,19 @@ def needs_lookup(speaker: str, text: str) -> bool:
     return bool(_LOOKUP.search(text or ""))
 
 
+def lookup_query(session_id: str, text: str) -> str:
+    """The thing to search. A bare 'look that up' uses the topic already on the table."""
+    blob = re.sub(r"(?i)^(?:host|caller)\s*:\s*", "", (text or "").strip())
+    rest = " ".join(_ASK_STRIP.sub(" ", blob).split()).strip(" .?-")
+    if rest and not _BARE.match(rest):
+        return _clip(rest, 180)
+    state = read_show(session_id)
+    last = (state.get("last_user") or "").strip()
+    if last and not _LOOKUP.search(last):
+        return _clip(last, 180)
+    return _clip(state.get("topic") or state.get("goal") or rest or blob, 180)
+
+
 def turn_block(
     session_id: str,
     move: str,
@@ -138,6 +169,7 @@ def turn_block(
     share_seen: bool,
     share_note: str,
     fresh: str = "",
+    looked: bool = False,
 ) -> str:
     state = read_show(session_id)
     cons = "; ".join(state["constraints"]) or "none yet"
@@ -181,8 +213,14 @@ def turn_block(
         lines.append("ON SCREEN: a share is up and you have no read. Say you cannot see the page yet.")
     if fresh:
         lines.append(
-            "FRESH NOTES for this question. Synthesize. Do not read titles or links unless they ask where it came from.\n"
+            "FRESH NOTES from a live web search just run for this question. "
+            "Use them to stay with the topic. Synthesize. Do not read titles or links unless they ask where it came from.\n"
             + fresh
+        )
+    elif looked:
+        lines.append(
+            "The host asked you to check online. Nothing fresh came back. "
+            "Say that in one breath. Do not invent a source."
         )
     if state["citations"]:
         titles = ", ".join(c["title"] for c in state["citations"][-3:])
@@ -201,7 +239,7 @@ async def fresh_notes(query: str) -> List[Dict[str, str]]:
 
         out = await asyncio.wait_for(
             SecureSearchProxy().execute_search(q, coach_id="studio-cohost", num_results=3),
-            timeout=3.5,
+            timeout=8.0,
         )
     except Exception:
         return []
