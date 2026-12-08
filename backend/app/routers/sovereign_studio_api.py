@@ -1164,10 +1164,11 @@ async def cohost_spoken_public(session_id: UUID, body: CohostSpokenBody, request
         raise HTTPException(401, checked.get("reason") or "livekit_jwt")
     if checked.get("session_id") != str(session_id):
         raise HTTPException(403, "room_mismatch")
-    started = int(body.playback_started_ms or 0)
-    ended = int(body.speech_ended_ms or 0)
-    gap = (started - ended) if started and ended and started >= ended else -1
-    logger.info("studio playback gap_ms=%s chars=%d", gap, len((body.text or "").strip()))
+    from app.services.studio_session_service import playback_gap_ms
+
+    gap = playback_gap_ms(int(body.playback_started_ms or 0), int(body.speech_ended_ms or 0))
+    if gap is not None:
+        logger.info("studio playback gap_ms=%s chars=%d", gap, len((body.text or "").strip()))
     from app.services.studio_session_service import confirm_nate_spoken
 
     return _raise(await confirm_nate_spoken(_pool(request), str(session_id), body.text or ""))

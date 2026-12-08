@@ -251,6 +251,65 @@ async def end_session(db_pool, session_id: str, coach_id: str) -> Dict[str, Any]
     }
 
 
+_kept_unplayable: set = set()
+
+
+async def close_empty_rooms(db_pool) -> int:
+    """End rooms with nobody in them. Idle time is not billed. A file that will not play stays on disk."""
+    if not db_pool:
+        return 0
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id::text AS sid
+            FROM studio_sessions
+            WHERE state = 'active' AND ended_at IS NULL
+              AND started_at < NOW() - INTERVAL '3 hours'
+            ORDER BY started_at ASC
+            LIMIT 40
+            """
+        )
+    if not rows:
+        return 0
+    from app.services.studio_livekit import list_room_participants
+    from app.services.studio_media_tape import finish_show_tape, tape_slice_count
+
+    closed = 0
+    joined_one = False
+    async with db_pool.acquire() as conn:
+        for row in rows:
+            sid = str(row["sid"])
+            if sid in _kept_unplayable:
+                continue
+            people = await list_room_participants(sid)
+            if not room_is_empty(people):
+                continue
+            slices = tape_slice_count(sid)
+            if slices and joined_one:
+                continue
+            if slices:
+                joined_one = True
+                done = await finish_show_tape(db_pool, sid)
+                reason = (done or {}).get("reason") or ""
+                if reason == "tape_unplayable":
+                    _kept_unplayable.add(sid)
+                    continue
+                if not (done or {}).get("ready") and reason != "no_parts":
+                    continue
+            await conn.execute(
+                """
+                UPDATE studio_sessions
+                SET state = 'ended', ended_at = NOW()
+                WHERE id = $1::uuid AND state <> 'ended'
+                """,
+                sid,
+            )
+            closed += 1
+    if closed:
+        logger.info("studio closed %s empty rooms", closed)
+    return closed
+
+
 async def append_utterance(
     db_pool, session_id: str, coach_id: str, leg_id: str, text: str
 ) -> Dict[str, Any]:
@@ -996,10 +1055,12 @@ def prepare_caption_audio(audio: bytes, content_type: str) -> tuple:
     """
     raw = audio or b""
     ctype = (content_type or "").split(";")[0].strip().lower()
-    peak = 0.0
-    rms = 0.0
+    peak = -1.0
+    rms = -1.0
     if len(raw) > 44 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
         ctype = "audio/wav"
+        peak = 0.0
+        rms = 0.0
         pcm = array.array("h")
         body = raw[44: 44 + ((len(raw) - 44) // 2) * 2]
         try:
@@ -1034,6 +1095,33 @@ def prepare_caption_audio(audio: bytes, content_type: str) -> tuple:
     return raw, (ctype or "audio/webm"), peak, rms
 
 
+def caption_is_speech(peak: float, rms: float) -> bool:
+    """A measured wav under the lift floor is silence. An unmeasured clip still goes to Whisper."""
+    if peak < 0 or rms < 0:
+        return True
+    return not (peak < 0.02 and rms < 0.008)
+
+
+def playback_gap_ms(started: int, ended: int):
+    """Missing stamps are not a measurement. A playback that began first is a gap of 0."""
+    if not started or not ended:
+        return None
+    gap = int(started) - int(ended)
+    return gap if gap >= 0 else 0
+
+
+def room_is_empty(people: Dict[str, Any]) -> bool:
+    if people.get("participants"):
+        return False
+    if people.get("ok"):
+        return True
+    try:
+        http = int(people.get("http") or 0)
+    except (TypeError, ValueError):
+        http = 0
+    return http in (400, 404)
+
+
 async def ingest_live_caption(
     audio: bytes,
     speaker: str = "host",
@@ -1046,7 +1134,7 @@ async def ingest_live_caption(
     if (speaker or "").strip().lower() == "room":
         return {"ok": True, "text": "", "speaker": "room", "addressed": False, "reason": "room_bus"}
     audio, ctype, peak, rms = prepare_caption_audio(audio, content_type)
-    if not audio or len(audio) < 400:
+    if not audio or len(audio) < 400 or not caption_is_speech(peak, rms):
         return {"ok": False, "reason": "no_speech", "speaker": role}
     text = ""
     report = {}

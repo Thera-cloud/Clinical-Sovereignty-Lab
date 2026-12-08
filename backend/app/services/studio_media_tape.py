@@ -409,6 +409,14 @@ def mux_segments(segments: List[bytes]) -> bytes:
     return max(usable, key=len)
 
 
+def tape_slice_count(session_id: str) -> int:
+    total = 0
+    for folder in _tape_dirs(session_id):
+        if folder.is_dir():
+            total += sum(1 for _path in folder.glob("*.bin"))
+    return total
+
+
 def save_tape_part(session_id: str, index: int, raw: bytes) -> Dict[str, Any]:
     """Store one MediaRecorder timeslice. Never overwrite a slice already stored."""
     import time

@@ -12,6 +12,13 @@ from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("nate.voice_admission")
 
+
+class VoiceAdmission:
+    """Studio start imports this. A studio room is not a phone slot."""
+
+    async def can_admit(self, lane: str = "studio") -> bool:
+        return True
+
 CRISIS_THRESHOLD = float(os.getenv("VOICE_CRISIS_SCORE_THRESHOLD", "0.7"))
 
 

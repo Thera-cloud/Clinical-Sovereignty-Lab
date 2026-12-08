@@ -578,6 +578,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       var id = el.getAttribute('data-caller');
       var live = !!(id && id === activeId);
       el.muted = !live;
+      if (live) el.volume = 1;
       if (live && box && el.parentElement !== box) box.appendChild(el);
       if (!live && hold && el.parentElement !== hold) hold.appendChild(el);
       if (live) try { el.play(); } catch (e) {}
@@ -720,8 +721,24 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   }
   var nateAudioUrl = '', pendingNate = '', pendingNateBlob = null, audioUnlocked = false;
   function speakerEl(){ return document.getElementById('nateSpeaker'); }
-  var tapeRec = null, tapeIndex = 0, tapeCtx = null, tapeDest = null, tapeStarted = false, tapeArming = false;
-  var tapeCanvas = null, tapeDrawTimer = null, tapeSources = {}, unlockOnce = false;
+  var tapeRec = null, tapeIndex = 0, tapeCtx = null, tapeDest = null, tapeLimit = null, tapeStarted = false, tapeArming = false;
+  var tapeCanvas = null, tapeDrawTimer = null, tapeSources = {}, tapePending = [], tapeSending = false, tapeRetry = 0, unlockOnce = false;
+  function tapeBus(){
+    if (!tapeCtx || !tapeDest) return null;
+    if (!tapeLimit) {
+      tapeLimit = tapeCtx.createDynamicsCompressor();
+      tapeLimit.threshold.value = -16;
+      tapeLimit.knee.value = 8;
+      tapeLimit.ratio.value = 6;
+      tapeLimit.attack.value = 0.004;
+      tapeLimit.release.value = 0.22;
+      var gain = tapeCtx.createGain();
+      gain.gain.value = 0.72;
+      tapeLimit.connect(gain);
+      gain.connect(tapeDest);
+    }
+    return tapeLimit;
+  }
   function hookShowAudio(el){
     if (!el || el._tapeHooked || !tapeCtx || !tapeDest) return;
     applySpeakerSink();
@@ -736,7 +753,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     }
     try {
       var src = tapeCtx.createMediaElementSource(el);
-      src.connect(tapeDest);
+      src.connect(tapeBus() || tapeDest);
       src.connect(tapeCtx.destination);
       el._tapeHooked = true;
     } catch (e) {}
@@ -752,7 +769,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     if (prev) { try { prev.node.disconnect(); } catch (e) {} }
     try {
       var node = tapeCtx.createMediaStreamSource(new MediaStream([mst]));
-      node.connect(tapeDest);
+      node.connect(tapeBus() || tapeDest);
       tapeSources[id] = {node: node, track: mst};
     } catch (e2) {}
   }
@@ -863,14 +880,21 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     ctx.fillText((nameEl && nameEl.textContent) ? nameEl.textContent.slice(0, 22) : 'No one on air', rx + 8, pad + 260);
   }
   function uploadTapePart(blob){
-    if (guest || !blob || !blob.size || !cfg.session || !cfg.token) return;
+    if (guest || !blob || !blob.size || !cfg.session || !cfg.token || tapeIndex > 5000) return;
     var tapeKey = 'studioTapeIdx:' + cfg.session;
     try {
       var kept = parseInt(sessionStorage.getItem(tapeKey) || '', 10);
       if (kept > tapeIndex) tapeIndex = kept;
     } catch (e) {}
-    var idx = tapeIndex++;
-    try { sessionStorage.setItem(tapeKey, String(tapeIndex)); } catch (e) {}
+    tapePending.push(blob);
+    drainTape();
+  }
+  function drainTape(){
+    if (tapeSending || !tapePending.length || tapeIndex > 5000 || !cfg.session || !cfg.token) return;
+    tapeSending = true;
+    var blob = tapePending[0];
+    var idx = tapeIndex;
+    var tapeKey = 'studioTapeIdx:' + cfg.session;
     var fd = new FormData();
     fd.append('index', String(idx));
     fd.append('file', blob, 'part.webm');
@@ -879,7 +903,20 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       headers: {'Authorization':'Bearer ' + cfg.token},
       body: fd,
       keepalive: blob.size < 60000
-    }).catch(function(){});
+    }).then(function(r){
+      if (!r.ok) throw new Error('tape');
+      tapePending.shift();
+      tapeIndex = idx + 1;
+      tapeRetry = 0;
+      try { sessionStorage.setItem(tapeKey, String(tapeIndex)); } catch (e) {}
+      tapeSending = false;
+      drainTape();
+    }).catch(function(){
+      tapeSending = false;
+      tapeRetry += 1;
+      if (tapeRetry > 4) { tapePending.shift(); tapeRetry = 0; }
+      setTimeout(drainTape, Math.min(8000, 700 * Math.max(tapeRetry, 1)));
+    });
   }
   function finishShowTape(){
     if (guest || !cfg.session || !cfg.token) return;
@@ -902,9 +939,21 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       mixShowAudio();
       var canvas = ensureTapeCanvas();
       paintTapeFrame();
-      if (!tapeDrawTimer) tapeDrawTimer = setInterval(paintTapeFrame, 66);
       var video = null;
-      try { video = canvas.captureStream(15).getVideoTracks()[0]; } catch (e) {}
+      try { video = canvas.captureStream(0).getVideoTracks()[0]; } catch (e) {}
+      if (!video) { try { video = canvas.captureStream(15).getVideoTracks()[0]; } catch (e2) {} }
+      function pumpTape(){
+        if (!tapeRec || tapeRec.state !== 'recording') return;
+        paintTapeFrame();
+        if (video && video.requestFrame) { try { video.requestFrame(); } catch (eFrame) {} }
+        var hostVid = document.querySelector('#hostBox video');
+        if (!document.hidden && hostVid && hostVid.requestVideoFrameCallback) {
+          hostVid.requestVideoFrameCallback(function(){ pumpTape(); });
+          return;
+        }
+        tapeDrawTimer = setTimeout(pumpTape, document.hidden ? 250 : 66);
+      }
+      if (tapeDrawTimer) { clearInterval(tapeDrawTimer); clearTimeout(tapeDrawTimer); }
       var tracks = [];
       if (video) tracks.push(video);
       var hooked = speakerEl() && speakerEl()._tapeHooked;
@@ -927,10 +976,11 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
         if (ev.data && ev.data.size) uploadTapePart(ev.data);
       };
       tapeRec.onstop = function(){
-        if (tapeDrawTimer) { clearInterval(tapeDrawTimer); tapeDrawTimer = null; }
+        if (tapeDrawTimer) { clearInterval(tapeDrawTimer); clearTimeout(tapeDrawTimer); tapeDrawTimer = null; }
         finishShowTape();
       };
       tapeRec.start(4000);
+      pumpTape();
       setStatus('Tape is recording this window, with the microphone and Little Nate.');
     }).catch(function(){ tapeArming = false; });
   }
@@ -1160,11 +1210,8 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   document.addEventListener('keydown', unlockAudio, true);
   function confirmSpoken(text){
     if (!text || !cfg.session || !cfg.token) return;
-    var body = {text: text, playback_started_ms: Date.now()};
-    if (!gapSent){
-      gapSent = true;
-      body.speech_ended_ms = speechEndedAt || 0;
-    }
+    gapSent = true;
+    var body = {text: text, playback_started_ms: Date.now(), speech_ended_ms: speechEndedAt || 0};
     fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/cohost/spoken', {
       method: 'POST',
       headers: {'Content-Type':'application/json','Authorization':'Bearer ' + cfg.token},
@@ -2900,6 +2947,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     }).catch(function(){ setStatus('Dump failed.'); });
   };
   document.getElementById('btnEnd').onclick = function(){
+    if (!window.confirm('End the show and keep the recording?')) return;
     stopShare();
     if (cfg.session && cfg.token && !guest) {
       fetch(cfg.api + '/api/studio/sessions/' + encodeURIComponent(cfg.session) + '/booth/end', {

@@ -177,11 +177,20 @@ def verify_livekit_webhook(auth_header: str, raw_body: bytes) -> Dict[str, Any]:
     except Exception:
         return {"ok": False, "reason": "bad_payload"}
     claimed = str(payload.get("sha256") or payload.get("sha_256") or "").strip()
-    if claimed:
-        digest = hashlib.sha256(raw_body or b"").hexdigest()
-        if not hmac.compare_digest(claimed.lower(), digest.lower()):
-            return {"ok": False, "reason": "bad_body_hash"}
+    if claimed and not _body_hash_matches(claimed, raw_body or b""):
+        return {"ok": False, "reason": "bad_body_hash"}
     return {"ok": True}
+
+
+def _body_hash_matches(claimed: str, raw_body: bytes) -> bool:
+    """LiveKit puts a standard-base64 SHA-256 in the webhook token. Hex is accepted too."""
+    digest = hashlib.sha256(raw_body).digest()
+    got = (claimed or "").strip()
+    if got.lower() == digest.hex():
+        return True
+    standard = base64.b64encode(digest).decode()
+    url = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    return got in {standard, url} or got.rstrip("=") in {standard.rstrip("="), url}
 
 
 def _lk_creds() -> tuple[str, str, str]:
@@ -731,10 +740,11 @@ async def sweep_stuck_egress() -> int:
     return stopped
 
 
-async def egress_watch_loop(running) -> None:
+async def egress_watch_loop(running, db_pool=None) -> None:
     import asyncio
 
     await asyncio.sleep(20)
+    ticks = 0
     while running():
         try:
             await sweep_stuck_egress()
@@ -742,4 +752,14 @@ async def egress_watch_loop(running) -> None:
             __import__("logging").getLogger("studio_session").warning(
                 "studio egress sweep skipped: %s", type(exc).__name__
             )
+        ticks += 1
+        if db_pool is not None and ticks % 10 == 1:
+            try:
+                from app.services.studio_session_service import close_empty_rooms
+
+                await close_empty_rooms(db_pool)
+            except Exception as exc:
+                __import__("logging").getLogger("studio_session").warning(
+                    "studio empty-room close skipped: %s", type(exc).__name__
+                )
         await asyncio.sleep(60)

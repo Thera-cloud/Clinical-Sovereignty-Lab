@@ -37,6 +37,16 @@ publish_studio_pages() {
       cp "dashboard/$name" "/var/www/sovereign-command/$name" 2>/dev/null || true
     fi
   done
+  local portrait="mobile/web/avatar-modes"
+  if [ -d "$portrait" ]; then
+    local dest
+    for dest in /var/www/sovereignsanctuary-web/avatar-modes /var/www/sovereign-command/avatar-modes; do
+      mkdir -p "$dest/plates"
+      cp "$portrait/studio_portrait.html" "$dest/studio_portrait.html" 2>/dev/null || true
+      cp "$portrait/thera_world_bg.jpg" "$dest/thera_world_bg.jpg" 2>/dev/null || true
+      cp "$portrait"/plates/exp_0*.png "$dest/plates/" 2>/dev/null || true
+    done
+  fi
 }
 
 # Email-window advisory (non-blocking). Scheduler dedup is per-process; a backend

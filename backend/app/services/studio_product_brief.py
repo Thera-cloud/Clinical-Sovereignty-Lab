@@ -204,6 +204,8 @@ def sanitize_onair(text: str) -> str:
         line = _IP_LEAK.sub("our own work", line)
     if pitched and "sovereign sanctuary" not in line.lower():
         line = line.rstrip(".") + ". Stay with Little Nate in Sovereign Sanctuary."
+    line = re.sub(r"(?i)\bhow about you\b[?.!]*", "", line)
+    line = re.sub(r"\s{2,}", " ", line).strip(" ,;:—-")
     from app.services.studio_reply_shape import strip_stock_open
 
     return strip_stock_open(strip_therapist_close(strip_hold_line(line)))
