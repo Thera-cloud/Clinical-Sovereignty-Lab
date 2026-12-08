@@ -27,6 +27,14 @@ def room_origin() -> str:
     return os.getenv("STUDIO_ROOM_ORIGIN", "https://coach.sovereignsanctuary.net").rstrip("/")
 
 
+def room_asset_version() -> str:
+    """Changes when the room page changes, so the browser cannot keep the old one."""
+    try:
+        return hashlib.sha256(_ROOM_FILE.read_bytes()).hexdigest()[:12]
+    except Exception:
+        return "studio"
+
+
 def room_embed_url(lk_url: str, token: str, role: str, session_id: str = "") -> str:
     api = os.getenv("STUDIO_API_ORIGIN", "https://api.sovereignsanctuary.net").rstrip("/")
     q = urlencode(
@@ -38,12 +46,12 @@ def room_embed_url(lk_url: str, token: str, role: str, session_id: str = "") -> 
             "api": api,
         }
     )
-    return f"{room_origin()}/studio_nate_room.html?v=20261207a#{q}"
+    return f"{room_origin()}/studio_nate_room.html?v={room_asset_version()}#{q}"
 
 
 def program_out_url() -> str:
     """Public page LiveKit egress Chrome loads. It draws the podcast stage."""
-    return f"{room_origin()}/studio_program_out.html"
+    return f"{room_origin()}/studio_program_out.html?v={room_asset_version()}"
 
 
 def verify_livekit_jwt(token: str) -> Dict[str, Any]:
@@ -394,7 +402,16 @@ def parse_egress_event(body: Dict[str, Any]) -> Dict[str, Any]:
         "EGRESS_ABORTED",
         "EGRESS_LIMIT_REACHED",
     )
-    complete = (not failed) and (
+    try:
+        duration = int(file_obj.get("duration") or info.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    try:
+        size = int(file_obj.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    has_media = duration > 0 or size > 1000
+    complete = has_media and (not failed) and (
         event in ("egress_ended", "egress_complete", "egress_finished")
         or status in (3, "3")
         or status_s == "EGRESS_COMPLETE"
@@ -650,3 +667,79 @@ def join_token(session_id: str, role: str, identity: str = "") -> Dict[str, Any]
         out["url"] = url
     out["room_url"] = room_embed_url(url, token, role, session_id)
     return out
+
+
+_swept_rooms: Dict[str, float] = {}
+
+
+def _egress_rows(data: Any) -> List[Dict[str, Any]]:
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    if isinstance(data, dict):
+        for key in ("items", "egresses"):
+            rows = data.get(key)
+            if isinstance(rows, list):
+                return [row for row in rows if isinstance(row, dict)]
+    return []
+
+
+async def sweep_stuck_egress() -> int:
+    """Stop a recorder that has been starting with an empty file. Do not end the show."""
+    listed = await _twirp("/twirp/livekit.Egress/ListEgress", {}, timeout=8.0)
+    if not listed.get("ok"):
+        return 0
+    now_ns = time.time_ns()
+    stopped = 0
+    for row in _egress_rows(listed.get("data")):
+        status = row.get("status")
+        status_s = str(status or "").upper()
+        if status not in (0, "0") and status_s != "EGRESS_STARTING":
+            continue
+        try:
+            started = int(row.get("started_at") or row.get("startedAt") or 0)
+        except (TypeError, ValueError):
+            started = 0
+        if started and (now_ns - started) < 90_000_000_000:
+            continue
+        files = row.get("file_results") or row.get("fileResults") or []
+        size = 0
+        if isinstance(files, list):
+            for item in files:
+                if isinstance(item, dict):
+                    try:
+                        size += int(item.get("size") or 0)
+                    except (TypeError, ValueError):
+                        continue
+        if size > 0:
+            continue
+        room = str(row.get("room_name") or row.get("roomName") or "")
+        sid = room[7:] if room.startswith("studio-") else ""
+        eid = str(row.get("egress_id") or row.get("egressId") or "")
+        if not eid:
+            continue
+        seen = _swept_rooms.get(sid or eid, 0)
+        if time.time() - seen < 600:
+            continue
+        _swept_rooms[sid or eid] = time.time()
+        await stop_room_egress(eid, sid)
+        stopped += 1
+        if sid:
+            await start_room_egress(sid)
+    if stopped:
+        logger_name = __import__("logging").getLogger("studio_session")
+        logger_name.info("studio egress sweep replaced %s stuck recorder(s)", stopped)
+    return stopped
+
+
+async def egress_watch_loop(running) -> None:
+    import asyncio
+
+    await asyncio.sleep(20)
+    while running():
+        try:
+            await sweep_stuck_egress()
+        except Exception as exc:
+            __import__("logging").getLogger("studio_session").warning(
+                "studio egress sweep skipped: %s", type(exc).__name__
+            )
+        await asyncio.sleep(60)

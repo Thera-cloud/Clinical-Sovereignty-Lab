@@ -20,20 +20,45 @@ _PIVOT = re.compile(r"\b(?:anyway|different question|switch gears|new topic|inst
 _AMBIG = re.compile(r"^(?:that|it|this|he|she|they|those|the one|the other)\b", re.I)
 _LOOKUP = re.compile(
     r"\b(?:"
-    r"look (?:that |it |this |the topic )?up|look into|look online|"
+    r"look (?:that |it |this |her |him |them |the topic )?up|look into|look online|looked online|"
+    r"have you looked|did you find|"
     r"search(?: up| for| online)?|google|find out|check online|pull up|"
     r"get (?:me )?current|get in alignment|align with|"
-    r"what(?:'s| is) the latest|who is|what is|when did|where is"
+    r"what(?:'s| is) the latest"
     r")\b",
     re.I,
 )
+# A line aimed at the co-host. A question about the room ("is it root beer?")
+# is not one of these: that is the television, not the host tossing the floor.
+# "I think" and "what is" are not a toss by themselves. A movie says both.
+_TO_COHOST = re.compile(
+    r"\b(?:"
+    r"can you|could you|would you|will you|did you|have you|are you|"
+    r"tell me|describe|let'?s|let us|we(?:'re| are) going to|"
+    r"talk about|check in|hear me|what do you|how about|"
+    r"what does (?:my|the|our|this)|how are we|"
+    r"keep going|go on|go ahead|your turn"
+    r")\b",
+    re.I,
+)
+_SOFT = re.compile(
+    r"\b(?:i think|i want|i mean|i(?:'m| am) going to|who is|what is|when did|where is)\b",
+    re.I,
+)
+_NAMES_COHOST = re.compile(r"\b(?:little nate|nate)\b", re.I)
 _ASK_STRIP = re.compile(
-    r"(?i)\b(?:please |nate[, ]+|can you |could you |would you |i want you to )*"
-    r"(?:look (?:that |it |this |the topic )?up|look into|look online|"
+    r"(?i)\b(?:please |nate[, ]+|how about you |have you |did you |"
+    r"let'?s try (?:this |that )?again[. ]*|"
+    r"can you |could you |would you |i want you to )*"
+    r"(?:look (?:that |it |this |her |him |them |the topic )?up|look into|look online|looked online|"
     r"search(?: up| for| online)?|google|find out|check online|pull up|"
     r"get (?:me )?current(?: on)?|get in alignment with|align with|"
     r"what(?:'s| is) the latest(?: on)?)"
     r"\b[\s:,-]*"
+)
+_VAGUE_REST = re.compile(
+    r"(?i)^(to )?(?:determine |see |find )?(?:what |who )?(?:the )?"
+    r"(?:big story|story|news|latest|main story)(?: is)?$"
 )
 _BARE = re.compile(
     r"(?i)^(that|it|this|the topic|topics discussed|"
@@ -129,6 +154,26 @@ def apply_turn(session_id: str, speaker: str, text: str, move: str, reply: str) 
     state["last_reply"] = (reply or "").strip()
 
 
+def restore_show(session_id: str, lines: List[str]) -> None:
+    """Rebuild the topic from stored host lines. A restart forgets process memory."""
+    sid = (session_id or "").strip()
+    if not sid or read_show(sid).get("topic"):
+        return
+    for line in lines or []:
+        raw = (line or "").strip()
+        if raw.startswith("ROOM:") or raw.startswith("NATE:") or ": " not in raw:
+            continue
+        label, body = raw.split(": ", 1)
+        if label not in ("HOST", "CALLER"):
+            continue
+        text = spoken_text(body)
+        topic = read_show(sid).get("topic") or ""
+        if hearing(text, topic) != "bid":
+            continue
+        who = "caller" if label == "CALLER" else "host"
+        apply_turn(sid, who, text, interpret(sid, who, text), "")
+
+
 def note_citations(session_id: str, items: List[Dict[str, str]]) -> None:
     sid = (session_id or "").strip()
     if not sid or not items:
@@ -144,17 +189,80 @@ def note_citations(session_id: str, items: List[Dict[str, str]]) -> None:
     state["citations"] = trail[-8:]
 
 
+def spoken_text(text: str) -> str:
+    """Drop a stacked HOST: / CALLER: label. The words underneath are the line."""
+    blob = (text or "").strip()
+    while True:
+        nxt = re.sub(r"(?i)^(?:host|caller|room)\s*:\s*", "", blob).strip()
+        if nxt == blob:
+            return blob
+        blob = nxt
+
+
+_TOPIC_SKIP = {
+    "about", "after", "again", "being", "could", "going", "really", "should",
+    "their", "there", "these", "thing", "think", "today", "would",
+}
+
+
+def _on_topic(blob: str, topic: str) -> bool:
+    """True when the line uses the words already on the table."""
+    keys = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z']{5,}", topic or "")
+        if w.lower() not in _TOPIC_SKIP
+    ]
+    if not keys:
+        return False
+    low = (blob or "").lower()
+    hits = sum(1 for w in keys if w in low)
+    return hits >= 2 or (hits >= 1 and len(keys) == 1)
+
+
+def _direct_question(blob: str) -> bool:
+    words = re.findall(r"[A-Za-z']+", blob or "")
+    return len(words) <= 12 and (blob or "").rstrip().endswith("?")
+
+
+def hearing(text: str, topic: str = "") -> str:
+    """bid | aside | room.
+
+    bid: the host is talking to the co-host. Answer it.
+    aside: a short breath, or a long line that stays on the show's topic.
+    Keep the topic. Do not answer. The host has not tossed the floor.
+    room: a long line that is not aimed at the co-host and is not the topic.
+    Television, a song, someone off mic. Do not answer it and do not let it
+    become the topic of the show.
+    """
+    blob = spoken_text(text)
+    if not blob:
+        return "aside"
+    if _LOOKUP.search(blob) or _TO_COHOST.search(blob) or _NAMES_COHOST.search(blob):
+        return "bid"
+    if _SOFT.search(blob) and (_direct_question(blob) or _NAMES_COHOST.search(blob)):
+        return "bid"
+    words = re.findall(r"[A-Za-z']+", blob)
+    if len(words) >= 12 and not _on_topic(blob, topic):
+        return "room"
+    return "aside"
+
+
 def needs_lookup(speaker: str, text: str) -> bool:
     if (speaker or "").lower().startswith("caller"):
         return False
-    return bool(_LOOKUP.search(text or ""))
+    blob = spoken_text(text)
+    if _LOOKUP.search(blob):
+        return True
+    return bool(_SOFT.search(blob) and _direct_question(blob))
 
 
 def lookup_query(session_id: str, text: str) -> str:
     """The thing to search. A bare 'look that up' uses the topic already on the table."""
-    blob = re.sub(r"(?i)^(?:host|caller)\s*:\s*", "", (text or "").strip())
+    blob = spoken_text(text)
     blob = re.sub(r"([a-z])([A-Z])", r"\1 \2", blob)
     rest = " ".join(_ASK_STRIP.sub(" ", blob).split()).strip(" .?-")
+    if _VAGUE_REST.match(rest):
+        rest = ""
     rest = re.sub(
         r"(?i)\s+\b(?:abd|and)\s+(?:give|compare|tell|make|write|do)\b.*$",
         "",
@@ -206,7 +314,10 @@ def turn_block(
     lines.append(
         "Shape the reply around their question. No stock opener. No fixed essay. "
         "Match their length. If they asked for a choice, name the tradeoff and one next path. "
-        "Do not invent a shared past. Do not interview them to end the turn."
+        "Do not invent a shared past. Do not interview them to end the turn. "
+        "A line marked ROOM was the television, a song, or someone off mic. "
+        "It is not the host and it is not the topic. Do not answer it. "
+        "If the host says that was playing in the background, agree in a breath and come back to the show."
     )
     if host_seen:
         note = _clip(host_note, 240) or "still attached"
@@ -231,6 +342,11 @@ def turn_block(
             "The host asked you to check online. Nothing fresh came back. "
             "Say that in one breath. Repeat every name in their line exactly as written. "
             "Do not replace a name, lab, or product with a different one. Do not invent a source."
+        )
+    else:
+        lines.append(
+            "You did not look anything up this turn. "
+            "Do not say you searched, checked online, or looked it up."
         )
     if state["citations"]:
         titles = ", ".join(c["title"] for c in state["citations"][-3:])

@@ -56,7 +56,7 @@ def test_prime_turn_skips_thread_until_commit():
         cohost_turn(
             None,
             sid,
-            "I want to talk about my week and how heavy it felt",
+            "Nate, I want to talk about my week and how heavy it felt",
             event="prime",
         )
     )
@@ -68,7 +68,7 @@ def test_prime_turn_skips_thread_until_commit():
         cohost_turn(
             None,
             sid,
-            "I want to talk about my week and how heavy it felt",
+            "Nate, I want to talk about my week and how heavy it felt",
             event="commit",
         )
     )

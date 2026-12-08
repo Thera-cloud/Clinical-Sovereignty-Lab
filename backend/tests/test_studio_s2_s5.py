@@ -388,8 +388,8 @@ def test_s4_apply_probe_egress_billing_autoscale():
     assert v["session_id"] == "sid-1"
     url = _lk.room_embed_url("wss://x", tok, "host", "sid-1")
     assert "session=sid-1" in url
-    assert "v=20261207a" in url
-    turn = asyncio.run(_sess.cohost_turn(None, "sid-1", "hello from the host"))
+    assert f"v={_lk.room_asset_version()}" in url
+    turn = asyncio.run(_sess.cohost_turn(None, "sid-1", "Nate, hello from the host"))
     assert turn["ok"] is True
     assert turn["text"]
     opened = asyncio.run(

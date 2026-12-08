@@ -27,7 +27,7 @@ _LOCK = asyncio.Lock()
 SHORT_INSTRUCTION = (
     "You are Little Nate on a live show. Speak the line you are given, verbatim, "
     "in a warm conversational voice. No extra words. "
-    "Never name a person. Never mention a child or an age. "
+    "Say the words of the line as written. Never mention a child or an age. "
     "A caller does not get a web lookup."
 )
 

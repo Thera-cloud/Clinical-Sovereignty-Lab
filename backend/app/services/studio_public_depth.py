@@ -48,6 +48,7 @@ _KEEP_WORD = {
     "Child", "Son", "Daughter", "Boy", "Girl", "Coach", "Host", "Caller",
     "Brother", "Sister", "Uncle", "Aunt", "Actually", "Probably", "Basically",
     "Seriously", "Exactly", "Totally", "Clearly", "Instead", "Rather",
+    "You", "Nothing", "Something", "Everything", "Someone", "Anyone",
     "However", "Meanwhile", "Therefore", "Finally", "Folks", "Perhaps",
 }
 _MID = re.compile(r"(?<=[a-z]\s)([A-Z][a-z]{2,})\b")
@@ -77,7 +78,14 @@ _STOP = {
 }
 
 
-def _refer(sentence: str) -> str:
+def _in_play(phrase: str, source: str) -> bool:
+    """True when the host, or a note just retrieved, already said this."""
+    if not phrase or not source:
+        return False
+    return re.search(r"\b" + re.escape(phrase.lower()) + r"\b", source.lower()) is not None
+
+
+def _refer(sentence: str, source: str = "") -> str:
     low = sentence.lower()
     if re.search(r"\b(?:couple|husband|wife|partner|marriage|married)\b", low):
         who = "a couple"
@@ -88,7 +96,7 @@ def _refer(sentence: str) -> str:
 
     def _caller(match: re.Match) -> str:
         first = match.group(1)
-        if first in _KEEP_WORD:
+        if first in _KEEP_WORD or _in_play(match.group(0), source):
             return match.group(0)
         return f"a caller from {match.group(2)}"
 
@@ -97,7 +105,7 @@ def _refer(sentence: str) -> str:
 
     def _pair(match: re.Match) -> str:
         phrase = f"{match.group(1)} {match.group(2)}".lower()
-        if phrase in _KEEP_PAIR:
+        if phrase in _KEEP_PAIR or _in_play(match.group(0), source):
             return match.group(0)
         before = sentence[: match.start()].rstrip().split()
         last = before[-1].lower() if before else ""
@@ -108,7 +116,7 @@ def _refer(sentence: str) -> str:
     sentence = _PAIR.sub(_pair, sentence)
 
     def _mid(match: re.Match) -> str:
-        if match.group(1) in _KEEP_WORD:
+        if match.group(1) in _KEEP_WORD or _in_play(match.group(1), source):
             return match.group(0)
         prev = sentence[: match.start(1)].split()
         raw = prev[-1].rstrip(".,!?:;") if prev else ""
@@ -126,6 +134,7 @@ def _refer(sentence: str) -> str:
         head
         and head not in _KEEP_WORD
         and head.lower() not in _ENGLISH_HEAD
+        and not _in_play(head, source)
         and re.fullmatch(r"[A-Z][a-z]{2,}", head)
     ):
         parts[0] = who + parts[0][len(head):]
@@ -133,8 +142,13 @@ def _refer(sentence: str) -> str:
     return sentence
 
 
-def guard_onair(text: str) -> str:
-    """Hide names. Drop age-identified minors. Keep family-table takes."""
+def guard_onair(text: str, source: str = "") -> str:
+    """Hide names the host did not say. Drop age-identified minors.
+
+    source is the host's own words plus a note just retrieved. A name that
+    is already there is the subject of the show and stays. A name the model
+    invented, and a caller who gave a city, still comes out.
+    """
     raw = _EMAIL.sub("", _PHONE.sub("", text or ""))
     raw = _SCORE.sub("", raw)
     kept: List[str] = []
@@ -142,7 +156,7 @@ def guard_onair(text: str) -> str:
         line = " ".join(part.split())
         if not line or _AGE_ID.search(line):
             continue
-        kept.append(_refer(line))
+        kept.append(_refer(line, source))
     return " ".join(kept).strip()
 
 
@@ -254,7 +268,9 @@ async def depth_for_show(db_pool, query: str) -> str:
         return ""
     return (
         "PUBLIC DEPTH. Use this as understanding. Speak in plain words around their question. "
-        "Never name a person. Say a gentleman, a woman, or a couple. "
+        "Repeat a name only when the host already said it, and say it the way the host said it. "
+        "Do not invent a person. A caller who gave a city stays a caller from that city. "
+        "Never say a gentleman or a woman in place of a name. "
         "Never mention a child or an age. Do not recite these notes.\n"
         + "\n".join(lines)
     )

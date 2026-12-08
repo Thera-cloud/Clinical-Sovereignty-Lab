@@ -214,37 +214,251 @@ async def stamp_session_tape(
     return {"ok": True, "session_id": sid, "media_r2_key": key, "ready": bool(ready)}
 
 
-def _tape_dir(session_id: str):
+_EBML = b"\x1a\x45\xdf\xa3"
+_CLUSTER = b"\x1f\x43\xb6\x75"
+
+
+def _tape_root():
+    """Prefer the mounted data dir. A container recreate wipes /tmp and the show with it."""
+    from pathlib import Path
+
+    mounted = Path("/app/data/studio_tapes")
+    try:
+        mounted.mkdir(parents=True, exist_ok=True)
+        probe = mounted / ".write"
+        probe.write_bytes(b"1")
+        probe.unlink()
+        return mounted
+    except Exception:
+        return Path("/tmp/studio_tapes")
+
+
+def _tape_dirs(session_id: str):
     from pathlib import Path
 
     sid = (session_id or "").strip()
-    root = Path("/tmp/studio_tapes") / sid
-    return root
+    roots = []
+    for root in (_tape_root(), Path("/tmp/studio_tapes")):
+        if root not in roots:
+            roots.append(root)
+    return [root / sid for root in roots]
+
+
+def _tape_dir(session_id: str):
+    return _tape_dirs(session_id)[0]
+
+
+_migrated = False
+
+
+def migrate_tmp_tapes() -> int:
+    """Copy slices off container /tmp onto the data mount. Never delete the source."""
+    import shutil
+    from pathlib import Path
+
+    global _migrated
+    if _migrated:
+        return 0
+    src = Path("/tmp/studio_tapes")
+    dest = _tape_root()
+    if not src.is_dir() or dest.resolve() == src.resolve():
+        return 0
+    copied = 0
+    for path in src.rglob("*.bin"):
+        try:
+            target = dest / path.relative_to(src)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                continue
+            shutil.copy2(path, target)
+            copied += 1
+        except Exception:
+            continue
+    _migrated = True
+    if copied:
+        logger.info("studio tape migrated %s slices onto the data mount", copied)
+    return copied
+
+
+def tape_plays(blob: bytes) -> bool:
+    """True when the finished file decodes and has a duration. Size alone does not."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    if not blob or len(blob) < 200:
+        return False
+    if not (shutil.which("ffprobe") or shutil.which("ffmpeg")):
+        return False
+    path = ""
+    try:
+        handle = tempfile.NamedTemporaryFile(suffix=".webm", delete=False)
+        path = handle.name
+        handle.write(blob)
+        handle.close()
+        if shutil.which("ffprobe"):
+            done = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "csv=p=0", path,
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            text = (done.stdout or b"").decode("utf-8", "replace").strip()
+            try:
+                duration = float(text.split(",")[0] or 0)
+            except ValueError:
+                duration = 0.0
+            return done.returncode == 0 and duration >= 1.0
+        done = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", path, "-f", "null", "-"],
+            capture_output=True,
+            timeout=90,
+        )
+        return done.returncode == 0
+    except Exception:
+        return False
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except Exception:
+                pass
+
+
+def webm_header(raw: bytes) -> bytes:
+    """The bytes before the first picture cluster. Empty when this slice has no header."""
+    if not raw or not raw.startswith(_EBML):
+        return b""
+    cut = raw.find(_CLUSTER)
+    if cut <= 0:
+        return raw[: min(len(raw), 512)]
+    return raw[:cut]
+
+
+def assemble_segments(parts: List[tuple]) -> List[bytes]:
+    """Order slices by time, split on a reload gap, and give each piece a header.
+
+    A page reload starts the part counter over, so a later slice can land on top
+    of an earlier index. Ordering by index then plays the show backwards and
+    drops the header off the first recording. parts are (mtime, index, raw).
+    """
+    if not parts:
+        return []
+    header = b""
+    for _mtime, _index, raw in sorted(parts, key=lambda row: row[0]):
+        header = webm_header(raw)
+        if header:
+            break
+    ordered = sorted(parts, key=lambda row: (row[0], row[1]))
+    groups: List[List[bytes]] = [[]]
+    prev = ordered[0][0]
+    for mtime, _index, raw in ordered:
+        if groups[-1] and mtime - prev > 20:
+            groups.append([])
+        groups[-1].append(raw)
+        prev = mtime
+    out: List[bytes] = []
+    for group in groups:
+        blob = b"".join(group)
+        if header and not blob.startswith(_EBML):
+            blob = header + blob
+        if blob:
+            out.append(blob)
+    return out
+
+
+def mux_segments(segments: List[bytes]) -> bytes:
+    """One playable file. Gluing two headers together is not a playable file."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    usable = [seg for seg in segments if seg]
+    if not usable:
+        return b""
+    if len(usable) == 1 or not shutil.which("ffmpeg"):
+        return max(usable, key=len)
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio-tape-") as tmp:
+            folder = Path(tmp)
+            lines = []
+            for i, seg in enumerate(usable):
+                path = folder / f"seg{i}.webm"
+                path.write_bytes(seg)
+                lines.append(f"file '{path}'")
+            listing = folder / "list.txt"
+            listing.write_text("\n".join(lines))
+            dest = folder / "show.webm"
+            done = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-fflags", "+genpts", "-f", "concat",
+                    "-safe", "0", "-i", str(listing), "-c", "copy", str(dest),
+                ],
+                capture_output=True,
+                timeout=120,
+            )
+            if done.returncode == 0 and dest.is_file() and dest.stat().st_size > 200:
+                return dest.read_bytes()
+    except Exception as exc:
+        logger.warning("studio tape mux skipped: %s", type(exc).__name__)
+    return max(usable, key=len)
 
 
 def save_tape_part(session_id: str, index: int, raw: bytes) -> Dict[str, Any]:
-    """Store one MediaRecorder timeslice. The host room uploads these while live."""
+    """Store one MediaRecorder timeslice. Never overwrite a slice already stored."""
+    import time
+
     sid = (session_id or "").strip()
     if not sid or index < 0 or index > 5000:
         return {"ok": False, "reason": "bad_part"}
     if not raw or len(raw) > 8_000_000:
         return {"ok": False, "reason": "bad_size", "code": 413}
+    migrate_tmp_tapes()
     folder = _tape_dir(sid)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{index:05d}.bin").write_bytes(raw)
+    dest = folder / f"{index:05d}.bin"
+    if dest.exists():
+        dest = folder / f"{index:05d}-{int(time.time() * 1000)}.bin"
+    dest.write_bytes(raw)
     return {"ok": True, "index": index, "bytes": len(raw)}
 
 
 async def finish_show_tape(db_pool, session_id: str) -> Dict[str, Any]:
-    """Join the host-room slices, store the file, and mark the session ready for Edit."""
+    """Join the host-room slices in time order, store the file, mark the session ready."""
     sid = (session_id or "").strip()
-    folder = _tape_dir(sid)
-    parts = sorted(folder.glob("*.bin")) if folder.is_dir() else []
-    if not parts:
+    found = []
+    for folder in _tape_dirs(sid):
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("*.bin"):
+            try:
+                found.append((path.stat().st_mtime, path))
+            except Exception:
+                continue
+    if not found:
         return {"ok": True, "ready": False, "reason": "no_parts"}
-    blob = b"".join(p.read_bytes() for p in parts)
+    rows = []
+    for mtime, path in found:
+        try:
+            index = int(path.name[:5])
+        except ValueError:
+            index = 0
+        rows.append((mtime, index, path.read_bytes()))
+    raw_sum = sum(len(raw) for _mtime, _index, raw in rows)
+    segments = assemble_segments(rows)
+    blob = mux_segments(segments)
     if len(blob) < 200:
         return {"ok": False, "reason": "tape_empty"}
+    plays = tape_plays(blob)
+    big_enough = bool(raw_sum) and len(blob) >= int(raw_sum * 0.5)
+    if not plays or not big_enough:
+        logger.warning("studio tape kept slices: unplayable or short")
+        return {"ok": True, "ready": False, "reason": "tape_unplayable", "bytes": len(blob)}
     key = f"studio/{sid}.webm"
     try:
         from app.services.r2_storage import upload_bytes
@@ -256,11 +470,15 @@ async def finish_show_tape(db_pool, session_id: str) -> Dict[str, Any]:
     stamped = await stamp_session_tape(db_pool, sid, media_r2_key=key, ready=True)
     if not stamped.get("ok"):
         return stamped
-    for p in parts:
-        try:
-            p.unlink()
-        except Exception:
-            pass
+    # A short mux means a segment was dropped. Leave the slices so the show can be rebuilt.
+    if raw_sum and len(blob) >= int(raw_sum * 0.5):
+        for _mtime, path in found:
+            try:
+                path.unlink()
+            except Exception:
+                pass
+    else:
+        logger.warning("studio tape kept slices: mux shorter than the recording")
     return {"ok": True, "ready": True, "media_r2_key": key, "bytes": len(blob)}
 
 

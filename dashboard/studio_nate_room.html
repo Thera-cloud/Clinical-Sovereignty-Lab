@@ -864,7 +864,13 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   }
   function uploadTapePart(blob){
     if (guest || !blob || !blob.size || !cfg.session || !cfg.token) return;
+    var tapeKey = 'studioTapeIdx:' + cfg.session;
+    try {
+      var kept = parseInt(sessionStorage.getItem(tapeKey) || '', 10);
+      if (kept > tapeIndex) tapeIndex = kept;
+    } catch (e) {}
     var idx = tapeIndex++;
+    try { sessionStorage.setItem(tapeKey, String(tapeIndex)); } catch (e) {}
     var fd = new FormData();
     fd.append('index', String(idx));
     fd.append('file', blob, 'part.webm');
@@ -1336,10 +1342,23 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     }
     return 'caller';
   }
-  function rememberAudio(participant, track){
+  function isRoomBus(track, pub){
+    var src = (pub && pub.source) || (track && track.source) || '';
+    var name = (pub && (pub.trackName || pub.name)) || '';
+    if (name === 'studio-share') return true;
+    var S = window.LivekitClient && window.LivekitClient.Track && window.LivekitClient.Track.Source;
+    if (S && (src === S.ScreenShare || src === S.ScreenShareAudio)) return true;
+    return src === 'screen_share' || src === 'screen_share_audio';
+  }
+  function rememberAudio(participant, track, pub){
     if (!track || track.kind !== 'audio') return;
+    var mst = track.mediaStreamTrack || track;
+    if (isRoomBus(track, pub)) {
+      if (tapeCtx && tapeDest) mixTrack('aud:share', mst);
+      return;
+    }
     var id = (participant && participant.identity) || 'unknown';
-    audioTracks[id] = track.mediaStreamTrack || track;
+    audioTracks[id] = mst;
     if (tapeCtx && tapeDest) mixTrack('aud:' + id, audioTracks[id]);
     if (room && room.localParticipant && id === room.localParticipant.identity && !guest){
       stopCap(id);
@@ -1351,7 +1370,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
       var pub = room && room.localParticipant && LK.Track && room.localParticipant.getTrackPublication
         ? room.localParticipant.getTrackPublication(LK.Track.Source.Microphone)
         : null;
-      if (pub && pub.track) rememberAudio(room.localParticipant, pub.track);
+      if (pub && pub.track) rememberAudio(room.localParticipant, pub.track, pub);
     } catch (e) {}
   }
   function stopCap(id){
@@ -1451,6 +1470,10 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     }).then(function(r){ return r.json(); }).then(function(j){
       if (!j || !j.ok || !j.text) return;
       if (!captionIsHuman(j.text)) return;
+      if (j.addressed === false) {
+        addLine(j.speaker === 'room' ? 'ROOM' : (j.speaker === 'caller' ? 'CALLER' : 'HOST'), j.text);
+        return;
+      }
       if (nateSpeaking) yieldForSpeaker();
       var who = j.speaker === 'caller' ? 'CALLER' : 'HOST';
       lastHeard = j.text;
@@ -2232,7 +2255,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
     el.setAttribute('data-caller', id);
     document.getElementById('holdMedia').appendChild(el);
     if (track.kind === 'audio'){
-      rememberAudio(participant, track);
+      rememberAudio(participant, track, pub);
       el.play().catch(function(){});
     }
     enqueue(id);
@@ -2296,7 +2319,7 @@ body{display:flex;flex-direction:column;min-height:100vh;background:#050505;colo
   });
   room.on(LK.RoomEvent.LocalTrackPublished, function(pub){
     attachLocalCam();
-    if (pub && pub.track) rememberAudio(room.localParticipant, pub.track);
+    if (pub && pub.track) rememberAudio(room.localParticipant, pub.track, pub);
   });
   room.on(LK.RoomEvent.Reconnected, function(){
     if (guest || !room || !room.localParticipant) return;

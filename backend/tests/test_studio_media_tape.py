@@ -42,6 +42,43 @@ def test_delete_keys_stay_inside_the_session():
     assert keys == [f"studio/{sid}.mp4", f"studio/{sid}/cut.mp4"]
 
 
+def test_a_reload_keeps_the_earlier_picture_first():
+    header = b"\x1a\x45\xdf\xa3" + b"hdr!"
+    cluster = b"\x1f\x43\xb6\x75"
+    segs = _tape.assemble_segments(
+        [
+            (200.0, 0, header + cluster + b"later"),
+            (100.0, 18, b"earlier"),
+        ]
+    )
+    assert len(segs) == 2
+    assert segs[0].startswith(header) and b"earlier" in segs[0]
+    assert segs[1].startswith(header) and b"later" in segs[1]
+
+
+def test_a_second_upload_of_the_same_index_is_kept():
+    import shutil
+
+    sid = "tape-reload-test"
+    first = _tape.save_tape_part(sid, 0, b"\x1a\x45\xdf\xa3first")
+    second = _tape.save_tape_part(sid, 0, b"\x1a\x45\xdf\xa3second")
+    try:
+        assert first["ok"] and second["ok"]
+        folders = _tape._tape_dirs(sid)
+        blobs = []
+        for folder in folders:
+            blobs.extend(path.read_bytes() for path in folder.glob("*.bin"))
+        assert b"first" in b"".join(blobs) and b"second" in b"".join(blobs)
+    finally:
+        for folder in _tape._tape_dirs(sid):
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_a_garbage_file_does_not_count_as_playable():
+    assert _tape.tape_plays(b"this is not a video") is False
+
+
 def test_tape_play_url_empty_without_key():
     assert _tape.tape_play_url("") == ""
     assert _tape.tape_play_url("   ") == ""
@@ -98,12 +135,23 @@ def test_parse_egress_complete_from_room():
                 "egressId": "EG_1",
                 "roomName": "studio-sid-99",
                 "status": "EGRESS_COMPLETE",
-                "file": {"filename": "studio/sid-99.mp4"},
+                "file": {"filename": "studio/sid-99.mp4", "size": 2000, "duration": 12},
             },
         }
     )
     assert parsed["session_id"] == "sid-99"
     assert parsed["complete"] is True
+    empty = parse_egress_event(
+        {
+            "event": "egress_ended",
+            "egressInfo": {
+                "roomName": "studio-sid-99",
+                "status": "EGRESS_COMPLETE",
+                "file": {"filename": "studio/sid-99.mp4", "size": 0, "duration": 0},
+            },
+        }
+    )
+    assert empty["complete"] is False
     assert parsed["media_r2_key"] == "studio/sid-99.mp4"
     assert parsed["egress_id"] == "EG_1"
     evt = handle_event({"event": "egress_ended", "egressInfo": {"roomName": "studio-x"}})

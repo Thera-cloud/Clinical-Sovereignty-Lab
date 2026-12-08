@@ -57,6 +57,24 @@ def test_show_title_is_not_turned_into_a_gentleman():
     assert "a gentleman" not in low
 
 
+def test_you_and_nothing_are_not_a_person():
+    out = guard_onair("You know, I'm doing alright. Nothing fresh came back.")
+    low = out.lower()
+    assert "you know" in low
+    assert "nothing fresh" in low
+    assert "gentleman" not in low
+
+
+def test_a_name_the_host_already_said_stays():
+    out = guard_onair(
+        "Nothing fresh on Emma from Nuance Labs.",
+        source="look up Emma from Nuance Labs",
+    )
+    assert "Emma" in out
+    assert "Nuance Labs" in out
+    assert "gentleman" not in out.lower()
+
+
 def test_names_become_a_general_reference():
     out = guard_onair("Maria told her husband the work was heavy. John Smith stayed with it.")
     assert "maria" not in out.lower()

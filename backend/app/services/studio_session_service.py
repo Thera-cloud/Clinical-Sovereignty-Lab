@@ -74,11 +74,15 @@ def guard_spoken_sentence(text: str, session_id: str, is_last: bool) -> str:
         sanitize_onair,
     )
     from app.services.studio_public_depth import guard_onair
+    from app.services.studio_show_thread import read_show
 
     raw = (text or "").strip()
     if not raw or inv6_blocks(raw):
         return ""
-    cleaned = guard_onair(sanitize_onair(raw))
+    played = thread_text(session_id)
+    for cite in read_show(session_id).get("citations") or []:
+        played += " " + str(cite.get("title") or "")
+    cleaned = guard_onair(sanitize_onair(raw), source=played)
     spoken = (cleaned or sanitize_onair(raw) or "").strip()
     if (
         is_last
@@ -283,6 +287,20 @@ async def append_utterance(
     return {"ok": True, "leg_id": str(row["id"])}
 
 
+def _heard_recently(session_id: str, text: str) -> bool:
+    """The caption path already stored this line. Do not store it again."""
+    from app.services.studio_show_thread import spoken_text
+
+    bare = spoken_text(text)
+    if not bare:
+        return True
+    for line in (_THREAD.get(session_id or "", []) or [])[-6:]:
+        body = line.split(": ", 1)[1] if ": " in line else line
+        if spoken_text(body) == bare:
+            return True
+    return False
+
+
 def remember_line(session_id: str, speaker: str, text: str) -> None:
     line = f"{(speaker or 'HOST').strip()}: {(text or '').strip()}"
     sid = (session_id or "").strip()
@@ -331,6 +349,9 @@ async def _hydrate_thread(db_pool, session_id: str) -> None:
                     remember_line(session_id, str(item.get("t") or role), str(item.get("text") or ""))
                 elif item:
                     remember_line(session_id, role, str(item))
+        from app.services.studio_show_thread import restore_show
+
+        restore_show(session_id, _THREAD.get(session_id or "", []) or [])
     except Exception as exc:
         logger.warning("studio thread hydrate skipped: %s", exc)
 
@@ -539,6 +560,30 @@ async def cohost_turn(
         }
         await _push_turn(sentence_queue, quiet)
         return quiet
+    # Television, a song, or a short breath is not a toss. Answering it
+    # pulls the co-host off the show. A toss, an open, and a caller joining
+    # are the host handing over the floor, so those still get a reply.
+    from app.services.studio_show_thread import hearing as _hearing
+    from app.services.studio_show_thread import read_show as _read_show
+    from app.services.studio_show_thread import spoken_text as _spoken
+
+    topic = (_read_show(session_id).get("topic") or "") if session_id else ""
+    heard = _hearing(blob, topic) if kind in ("caption", "prime", "line") else "bid"
+    if heard != "bid":
+        if heard == "room" and session_id and not _heard_recently(session_id, blob):
+            remember_line(session_id, "ROOM", _spoken(blob))
+            await _persist_line(db_pool, session_id, "host", "ROOM", _spoken(blob))
+        held = {
+            "ok": True,
+            "text": "",
+            "quiet": True,
+            "event": kind,
+            "provider": heard,
+            "reason": heard,
+            "final": True,
+        }
+        await _push_turn(sentence_queue, held)
+        return held
     from app.services.studio_listen_hold import prime_clear, prime_store, prime_take
     from app.services.studio_cohost_share import (
         host_space_block,
@@ -580,8 +625,9 @@ async def cohost_turn(
     # Screen shares change every second. A primed line without the still is fiction.
     cached_reply = None if kind == "prime" or needs_eyes else prime_take(sid, blob)
     if cached_reply:
-        remember_line(session_id, speaker or "HOST", blob)
-        await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
+        if not _heard_recently(session_id, blob):
+            remember_line(session_id, speaker or "HOST", blob)
+            await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
         primed = {
             "ok": True,
             "text": cached_reply,
@@ -796,8 +842,9 @@ async def cohost_turn(
         }
         await _push_turn(sentence_queue, primed_out)
         return primed_out
-    remember_line(session_id, speaker or "HOST", blob)
-    await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
+    if not _heard_recently(session_id, blob):
+        remember_line(session_id, speaker or "HOST", blob)
+        await _persist_line(db_pool, session_id, "host", speaker or "HOST", blob)
     done = {
         "ok": True,
         "text": reply,
@@ -996,6 +1043,8 @@ async def ingest_live_caption(
     db_pool=None,
 ) -> Dict[str, Any]:
     role = "caller" if (speaker or "").strip().lower() == "caller" else "host"
+    if (speaker or "").strip().lower() == "room":
+        return {"ok": True, "text": "", "speaker": "room", "addressed": False, "reason": "room_bus"}
     audio, ctype, peak, rms = prepare_caption_audio(audio, content_type)
     if not audio or len(audio) < 400:
         return {"ok": False, "reason": "no_speech", "speaker": role}
@@ -1046,11 +1095,22 @@ async def ingest_live_caption(
             (raw or "")[:80].replace("\n", " "),
         )
         return {"ok": False, "reason": "no_speech", "speaker": role}
-    who = "CALLER" if role == "caller" else "HOST"
-    if session_id:
+    from app.services.studio_show_thread import hearing as _hearing
+    from app.services.studio_show_thread import read_show as _read_show
+
+    topic = (_read_show(session_id).get("topic") or "") if session_id else ""
+    heard = _hearing(text, topic)
+    who = "ROOM" if heard == "room" else ("CALLER" if role == "caller" else "HOST")
+    if session_id and not _heard_recently(session_id, text):
         remember_line(session_id, who, text)
         await _persist_line(db_pool, session_id, "host", who, text)
-    return {"ok": True, "text": text, "speaker": role, "identity": (identity or "").strip()}
+    return {
+        "ok": True,
+        "text": text,
+        "speaker": "room" if heard == "room" else role,
+        "addressed": heard == "bid",
+        "identity": (identity or "").strip(),
+    }
 
 
 def reject_guest_video(role: str, video_track_key: str) -> Dict[str, Any]:

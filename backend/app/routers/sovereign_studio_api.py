@@ -1419,6 +1419,10 @@ async def livekit_events(request: Request):
     raw = await request.body()
     checked = verify_livekit_webhook(request.headers.get("authorization") or "", raw)
     if not checked.get("ok"):
+        logger.warning(
+            "studio livekit webhook rejected: %s",
+            checked.get("reason") or "unauthorized",
+        )
         raise HTTPException(401, checked.get("reason") or "unauthorized")
     body: Dict[str, Any] = {}
     try:

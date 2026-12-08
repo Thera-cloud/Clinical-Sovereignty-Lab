@@ -248,6 +248,6 @@ def test_room_talk_keeps_a_barge_and_a_real_pause():
     assert "function captionIsHallucination" in html
     assert ", 2000);" not in html
     assert "if (nateSpeaking) return;" not in html
-    assert "v=20261207a" in (
+    assert "def room_asset_version" in (
         Path(__file__).resolve().parents[2] / "backend/app/services/studio_livekit.py"
     ).read_text()

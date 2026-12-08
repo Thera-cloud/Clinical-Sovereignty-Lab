@@ -54,7 +54,10 @@ body.has-program #compose{visibility:hidden}
   var url = q.get('url') || '';
   var token = q.get('token') || '';
   var LK = window.LivekitClient;
-  if (!LK || !url || !token) return;
+  if (!LK || !url || !token) {
+    console.log('program missing join');
+    return;
+  }
   var room = new LK.Room();
   function ident(p){ return ((p && p.identity) || '').toLowerCase(); }
   function isHost(p){ var id = ident(p); return id.indexOf('host') === 0; }
@@ -146,12 +149,13 @@ body.has-program #compose{visibility:hidden}
     tries += 1;
     room.connect(url, token).then(function(){
       paintCallers();
-      setTimeout(armTape, 800);
     }).catch(function(err){
       console.log('program connect failed', String(err || ''));
       if (tries < 5) setTimeout(joinProgram, 1500);
     });
   }
+  // The start line waits for a subscribed track. A page with no picture
+  // is not a recording. A stuck start is replaced by the server.
   joinProgram();
   window.addEventListener('pagehide', function(){ console.log('END_RECORDING'); });
 })();

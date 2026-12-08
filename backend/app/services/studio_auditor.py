@@ -96,10 +96,21 @@ class StudioAuditor:
             return
         self._running = True
         self._task = asyncio.create_task(self._run_loop())
+        try:
+            from app.services.studio_livekit import egress_watch_loop
+            from app.services.studio_media_tape import migrate_tmp_tapes
+
+            migrate_tmp_tapes()
+            self._egress_task = asyncio.create_task(egress_watch_loop(lambda: self._running))
+        except Exception as exc:
+            logger.warning("studio egress watch skipped: %s", type(exc).__name__)
         logger.info("StudioAuditor started (stagger %ds)", STAGGER_DELAY)
 
     async def stop(self):
         self._running = False
+        egress_task = getattr(self, "_egress_task", None)
+        if egress_task and not egress_task.done():
+            egress_task.cancel()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
