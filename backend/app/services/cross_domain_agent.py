@@ -99,7 +99,7 @@ class CrossDomainSynthesisAgent:
                     rows_a = await conn.fetch("""
                         SELECT crystal_text, domain, confidence, content_hash
                         FROM nate_intelligence_crystals
-                        WHERE domain = $1 AND scope != 'archived'
+                        WHERE domain = $1 AND scope = 'global' AND user_id IS NULL
                           AND superseded_by IS NULL AND confidence >= 0.5
                         ORDER BY confidence DESC, recall_count DESC
                         LIMIT 8
@@ -108,7 +108,7 @@ class CrossDomainSynthesisAgent:
                     rows_b = await conn.fetch("""
                         SELECT crystal_text, domain, confidence, content_hash
                         FROM nate_intelligence_crystals
-                        WHERE domain = $1 AND scope != 'archived'
+                        WHERE domain = $1 AND scope = 'global' AND user_id IS NULL
                           AND superseded_by IS NULL AND confidence >= 0.5
                         ORDER BY confidence DESC, recall_count DESC
                         LIMIT 8

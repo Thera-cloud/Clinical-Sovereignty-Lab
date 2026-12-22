@@ -6,9 +6,10 @@ Date: January 21, 2026
 Add these endpoints to api_server.py for Night School functionality.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form, Request
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
+import logging
 from datetime import datetime
 from pathlib import Path
 import shutil
@@ -29,7 +30,10 @@ from app.services.night_school_director import (
 # ROUTER
 # =============================================================================
 
+from app.services import lesson_approval
 from app.services.api_server import require_coach
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/night-school",
@@ -100,8 +104,15 @@ class CoachNoteResponse(BaseModel):
     created_at: datetime
 
 class ApproveNoteRequest(BaseModel):
+    text: Optional[str] = None  # the exact text to share
     use_redacted: bool = True
     category: str = "general"
+
+class ApproveLessonRequest(BaseModel):
+    text: str = Field(..., max_length=20000)
+
+class RejectLessonRequest(BaseModel):
+    reason: str = Field("", max_length=400)
 
 class RejectNoteRequest(BaseModel):
     reason: str
@@ -118,6 +129,98 @@ class DojoAnalysisResponse(BaseModel):
     flags: List[dict]
     violation_count: int
     is_safe: bool
+
+# =============================================================================
+# LESSON REVIEW — CoachN decides what may be shared between clients
+# =============================================================================
+
+def _pool(request: Request):
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database not available")
+    return pool
+
+def _lesson_http_error(e: Exception) -> HTTPException:
+    if isinstance(e, lesson_approval.LessonApprovalDenied):
+        return HTTPException(status_code=403, detail=str(e))
+    if isinstance(e, lesson_approval.LessonApprovalError):
+        return HTTPException(status_code=400, detail=str(e))
+    return HTTPException(status_code=503, detail=str(e))
+
+_LESSON_ERRORS = (
+    lesson_approval.LessonApprovalDenied,
+    lesson_approval.LessonApprovalError,
+    lesson_approval.LessonReviewUnavailable,
+)
+
+async def require_coachn(request: Request, user: Dict[str, Any] = Depends(require_coach)) -> Dict[str, Any]:
+    """CoachN's own account. Other coaches, admins and the audit token get 403."""
+    try:
+        await lesson_approval.require_coachn(_pool(request), user)
+    except lesson_approval.LessonApprovalDenied as e:
+        raise _lesson_http_error(e)
+    return user
+
+@router.get("/lessons")
+async def get_lessons(
+    request: Request, limit: int = 10, offset: int = 0, user: Dict[str, Any] = Depends(require_coachn),
+):
+    """Lessons waiting for CoachN, with identifying details removed."""
+    pool = _pool(request)
+    try:
+        page = await lesson_approval.list_pending_lessons(pool, limit, offset)
+        await lesson_approval.add_explanations(
+            pool, getattr(request.app.state, "inference_router", None), page["lessons"],
+        )
+    except _LESSON_ERRORS as e:
+        raise _lesson_http_error(e)
+    page["sharing_enabled"] = lesson_approval.sharing_enabled()
+    return page
+
+@router.post("/lessons/{lesson_id}/approve")
+async def approve_lesson(
+    lesson_id: str, data: ApproveLessonRequest, request: Request,
+    user: Dict[str, Any] = Depends(require_coachn),
+):
+    """Share exactly this text. ``approved: false`` means it was cleaned and needs another look."""
+    pool = _pool(request)
+    try:
+        result = await lesson_approval.approve_lesson(pool, user, lesson_id, data.text)
+    except _LESSON_ERRORS as e:
+        raise _lesson_http_error(e)
+    if result["approved"]:
+        await _settle_notes(pool, lesson_id, result["text"])
+    return result
+
+@router.post("/lessons/{lesson_id}/reject")
+async def reject_lesson(
+    lesson_id: str, data: RejectLessonRequest, request: Request,
+    user: Dict[str, Any] = Depends(require_coachn),
+):
+    """Do not share this lesson. It stays private to the client it came from."""
+    pool = _pool(request)
+    try:
+        ok = await lesson_approval.reject_lesson(pool, user, lesson_id, data.reason)
+    except _LESSON_ERRORS as e:
+        raise _lesson_http_error(e)
+    if not ok:
+        raise HTTPException(status_code=400, detail="That lesson was already reviewed.")
+    await _settle_notes(pool, lesson_id, None)
+    return {"rejected": True}
+
+async def _settle_notes(pool, lesson_id: str, text: Optional[str]) -> None:
+    try:
+        await lesson_approval.settle_notes(_director, pool, lesson_id, text, WisdomCategory.GENERAL)
+    except Exception as e:
+        logger.warning("lesson decision saved, coach note not closed: %s", type(e).__name__)
+
+async def _approve_note(request: Request, director, user, note_id: str, text: Optional[str], category: str):
+    try:
+        return await lesson_approval.approve_note_as_lesson(
+            director, _pool(request), user, note_id, text, WisdomCategory(category),
+        )
+    except _LESSON_ERRORS as e:
+        raise _lesson_http_error(e)
 
 # =============================================================================
 # WISDOM ENDPOINTS
@@ -137,17 +240,20 @@ async def get_wisdom(
 @router.post("/wisdom", response_model=WisdomEntryResponse)
 async def add_wisdom(
     data: WisdomEntryCreate,
+    request: Request,
     director: NightSchoolDirector = Depends(get_director),
-    # admin = Depends(require_admin)  # Uncomment when integrated
+    user: Dict[str, Any] = Depends(require_coach),
 ):
-    """Add a wisdom entry (admin only)"""
+    """Add a wisdom entry. Only CoachN can add one already approved."""
+    if data.auto_approve:
+        await require_coachn(request, user)
     entry = director.add_wisdom_entry(
         content=data.content,
         category=WisdomCategory(data.category),
         source='manual_entry',
         confidence=data.confidence,
         auto_approve=data.auto_approve,
-        approved_by='admin' if data.auto_approve else None,
+        approved_by=lesson_approval.APPROVER_USERNAME if data.auto_approve else None,
         tags=data.tags
     )
     return WisdomEntryResponse(**entry.to_dict())
@@ -155,10 +261,11 @@ async def add_wisdom(
 @router.post("/wisdom/{entry_id}/approve")
 async def approve_wisdom(
     entry_id: str,
-    director: NightSchoolDirector = Depends(get_director)
+    director: NightSchoolDirector = Depends(get_director),
+    user: Dict[str, Any] = Depends(require_coachn),
 ):
-    """Approve a wisdom entry"""
-    success = director.approve_wisdom_entry(entry_id, 'admin')
+    """Approve a wisdom entry (CoachN only)"""
+    success = director.approve_wisdom_entry(entry_id, lesson_approval.APPROVER_USERNAME)
     if not success:
         raise HTTPException(status_code=404, detail="Entry not found")
     return {"success": True}
@@ -196,10 +303,11 @@ async def create_snapshot(
 @router.post("/versions/{version_id}/revert")
 async def revert_version(
     version_id: str,
-    director: NightSchoolDirector = Depends(get_director)
+    director: NightSchoolDirector = Depends(get_director),
+    user: Dict[str, Any] = Depends(require_coachn),
 ):
-    """Revert to a previous version"""
-    success = director.revert_to_version(version_id, 'admin')
+    """Revert to a previous version. Restores approvals, so CoachN only."""
+    success = director.revert_to_version(version_id, lesson_approval.APPROVER_USERNAME)
     if not success:
         raise HTTPException(status_code=404, detail="Version not found")
     return {"success": True, "reverted_to": version_id}
@@ -229,9 +337,10 @@ async def get_pending_notes(director: NightSchoolDirector = Depends(get_director
 @router.post("/notes", response_model=CoachNoteResponse)
 async def submit_note(
     data: CoachNoteSubmit,
+    request: Request,
     director: NightSchoolDirector = Depends(get_director)
 ):
-    """Submit a coach note for review"""
+    """Submit a coach note for review. It joins CoachN's lesson queue."""
     note = director.submit_coach_note(
         coach_id='coach_api',
         coach_name='API Coach',
@@ -240,6 +349,12 @@ async def submit_note(
         content=data.content,
         session_id=data.session_id
     )
+    try:
+        await lesson_approval.submit_for_review(
+            _pool(request), "coaching", data.content, client_ref=data.client_id, confidence=0.85,
+        )
+    except Exception as e:
+        logger.warning("coach note saved but not queued for CoachN: %s", type(e).__name__)
     return CoachNoteResponse(**note.to_dict())
 
 @router.get("/notes/{note_id}", response_model=CoachNoteResponse)
@@ -257,19 +372,16 @@ async def get_note(
 async def approve_note(
     note_id: str,
     data: ApproveNoteRequest,
-    director: NightSchoolDirector = Depends(get_director)
+    request: Request,
+    director: NightSchoolDirector = Depends(get_director),
+    user: Dict[str, Any] = Depends(require_coachn),
 ):
-    """Approve a note and add to wisdom"""
-    success, entry = director.approve_note(
-        note_id=note_id,
-        approved_by='admin',
-        use_redacted=data.use_redacted,
-        category=WisdomCategory(data.category)
-    )
-    if not success:
-        raise HTTPException(status_code=404, detail="Note not found")
+    """Approve a note for sharing (CoachN only)"""
+    result = await _approve_note(request, director, user, note_id, data.text, data.category)
+    entry = result.get("entry")
     return {
-        "success": True,
+        "success": result["approved"],
+        "text": result["text"],
         "wisdom_entry_id": entry.id if entry else None
     }
 
@@ -297,6 +409,7 @@ class ReviewNoteRequest(BaseModel):
     reason: str = ""
     use_redacted: bool = True
     category: str = "general"
+    text: Optional[str] = None
 
 
 @router.post("/snapshot")
@@ -312,20 +425,20 @@ async def create_snapshot_alias(
 async def review_note_unified(
     note_id: str,
     data: ReviewNoteRequest,
+    request: Request,
     director: NightSchoolDirector = Depends(get_director),
+    user: Dict[str, Any] = Depends(require_coach),
 ):
     """Unified review endpoint — dispatches to approve, reject, or redact."""
     action = data.action.lower().strip()
     if action == "approve":
-        success, entry = director.approve_note(
-            note_id=note_id,
-            approved_by="admin",
-            use_redacted=data.use_redacted,
-            category=WisdomCategory(data.category),
-        )
-        if not success:
-            raise HTTPException(status_code=404, detail="Note not found")
-        return {"success": True, "action": "approved", "wisdom_entry_id": entry.id if entry else None}
+        await require_coachn(request, user)
+        result = await _approve_note(request, director, user, note_id, data.text, data.category)
+        entry = result.get("entry")
+        return {
+            "success": result["approved"], "action": "approved", "text": result["text"],
+            "wisdom_entry_id": entry.id if entry else None,
+        }
     elif action in ("reject", "redact"):
         success = director.reject_note(note_id, "admin", data.reason or action)
         if not success:

@@ -483,6 +483,7 @@ async function promoteLib(id){
   if(!confirm("Promote this template into LN crystals / wisdom?")) return;
   const d = await api("/library/"+id+"/promote", {method:"POST", body:"{}"});
   if(!d) return;
+  if(d.status==="pending_coachn") alert("Sent to CoachN for approval. Not shared yet.");
   loadLibrary();
 }
 
@@ -515,7 +516,7 @@ async function ingestCoach(qid, promote){
     body: JSON.stringify({queue_id:qid, promote:!!promote})
   });
   if(!d) return;
-  alert(promote ? "Ingested and promoted." : "Ingested to library.");
+  alert(promote ? "Ingested and sent to CoachN for approval." : "Ingested to library.");
   loadLibrary();
 }
 

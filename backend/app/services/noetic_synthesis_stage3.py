@@ -147,7 +147,7 @@ class NoeticSynthesisStage3:
                            confidence, created_at
                     FROM nate_intelligence_crystals
                     WHERE superseded_by IS NULL
-                      AND scope != 'archived'
+                      AND scope = 'global' AND user_id IS NULL
                       AND created_at > $1
                     ORDER BY created_at DESC
                     """,

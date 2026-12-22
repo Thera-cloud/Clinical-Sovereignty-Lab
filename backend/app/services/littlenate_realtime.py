@@ -371,6 +371,7 @@ class RealtimeSession:
                     provider=result.provider,
                     tokens_used=result.tokens_used,
                     latency_ms=result.latency_ms,
+                    speaker=self._user_id,
                 )
 
             # ── 10. Final response event ────────────────────────────────

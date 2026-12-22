@@ -121,10 +121,18 @@ class CommunityMeshEngine:
                         max(1, peer_count),
                         (location or "")[:256] if location else None,
                     )
-                    return rid or 0
         except Exception as e:
             logger.error("process_community_data failed: %s", e, exc_info=True)
             raise
+
+        # Chats learn from this only after CoachN approves it.
+        try:
+            from app.services.lesson_approval import submit_for_review
+
+            await submit_for_review(self.db_pool, "community", insight_text[:10000])
+        except Exception as e:
+            logger.warning("community wisdom saved but not queued for CoachN: %s", type(e).__name__)
+        return rid or 0
 
     async def get_community_insights(
         self,

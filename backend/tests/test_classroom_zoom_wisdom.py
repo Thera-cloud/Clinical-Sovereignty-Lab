@@ -32,6 +32,8 @@ class _ExtractConn:
         self.sql = ""
 
     async def fetchrow(self, sql, *args):
+        if "INSERT" not in sql:
+            return None
         self.sql = sql
         self.args = args
         return {"id": "w-1"}

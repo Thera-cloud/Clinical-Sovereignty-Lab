@@ -49,10 +49,14 @@ class LittleNateReward:
         provider: str = "sovereign",
         tokens_used: int = 0,
         latency_ms: int = 0,
+        speaker: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Score the response and store if quality exceeds SFT threshold.
         Returns the reward signal and storage decision.
+
+        ``speaker`` is the account that wrote the prompt. An AI account's words
+        never become a training pair.
         """
         reward = (KNOWLEDGE_WEIGHT * c_knowledge) + (QUANTUM_WEIGHT * c_quantum_self)
         self._total_scored += 1
@@ -69,6 +73,11 @@ class LittleNateReward:
 
         if reward >= SFT_THRESHOLD and self._db_pool:
             try:
+                if speaker:
+                    from app.services.lesson_approval import is_ai_account
+
+                    if await is_ai_account(self._db_pool, speaker):
+                        return result
                 async with self._db_pool.acquire() as conn:
                     await conn.execute(
                         """INSERT INTO littlenate_training_pairs

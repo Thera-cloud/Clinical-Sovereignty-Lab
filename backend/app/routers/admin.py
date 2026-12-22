@@ -2097,8 +2097,8 @@ async def get_deadman_switch_status(request: Request):
 
 
 @router.post("/night-school/add-learning")
-async def add_learning(content: str, category: str = "admin", source: str = "ADMIN_MANUAL"):
-    """Manually add a learning to Night School"""
+async def add_learning(request: Request, content: str, category: str = "admin"):
+    """Manually add a learning to Night School. Chats use it after CoachN approves it."""
     import secrets
     import hashlib
     
@@ -2116,7 +2116,7 @@ async def add_learning(content: str, category: str = "admin", source: str = "ADM
         "id": secrets.token_hex(8),
         "content": content,
         "content_hash": content_hash,
-        "source": source,
+        "source": "ADMIN_MANUAL",
         "category": category,
         "timestamp": str(datetime.now()),
         "times_applied": 0,
@@ -2125,8 +2125,14 @@ async def add_learning(content: str, category: str = "admin", source: str = "ADM
     
     learnings.append(entry)
     save_json(learnings_file, learnings[-1000:])
-    
-    return {"message": "Learning added", "entry": entry}
+
+    # This file is on the backend's volume, which the bridge does not read.
+    from app.services.lesson_approval import submit_for_review
+
+    lesson_id = await submit_for_review(getattr(request.app.state, "db_pool", None), "night_school", content)
+    if not lesson_id:
+        raise HTTPException(503, "Saved, but it could not be added to CoachN's lesson queue")
+    return {"message": "Learning sent to CoachN for approval", "entry": entry, "lesson_id": lesson_id}
 
 # Analytics History
 @router.get("/analytics/daily")

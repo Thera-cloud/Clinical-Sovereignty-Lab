@@ -607,21 +607,17 @@ class NateMemoryCrystallizer:
                 logger.warning("Crystallizer: RSS web_wisdom harvest skipped: %s", e)
 
             # Wisdom extractions
-            wisdom_rows = await conn.fetch("""
-                SELECT id, content, insight_type, extracted_at
-                FROM wisdom_extractions
-                WHERE extracted_at > $1 AND approved = true
-                ORDER BY extracted_at ASC LIMIT 100
-            """, since)
-            for r in wisdom_rows:
-                if r["content"] and len(r["content"]) > 20:
-                    fragments.append({
-                        "text": r["content"][:1500],
-                        "source": "wisdom_extraction",
-                        "domain": _classify_domain(r.get("insight_type", "")),
-                        "scope": "global",
-                        "created_at": r["extracted_at"],
-                    })
+            # QUANTUM-CRYSTAL-ARCH: only text CoachN approved (lesson_reviews), stored word for word
+            from app.services.lesson_approval import fetch_approved_lessons
+            for r in await fetch_approved_lessons(conn, since):
+                fragments.append({
+                    "text": r["approved_text"],
+                    "source": "wisdom_extraction",
+                    "domain": r["domain"] if r["domain"] in _VALID_DOMAINS else "clinical",
+                    "scope": "global",
+                    "confidence": 0.8,
+                    "created_at": r["approved_at"],
+                })
 
             # Client AI conversations (privacy-safe: only AI responses, never user messages)
             try:
@@ -682,7 +678,8 @@ class NateMemoryCrystallizer:
             # Session summaries (AI-generated session insights)
             try:
                 summary_rows = await conn.fetch("""
-                    SELECT summary_text, session_id, client_id, themes, created_at
+                    SELECT summary_text, session_id, client_id, themes, created_at,
+                           (SELECT username FROM users WHERE id::text = client_id::text) AS owner
                     FROM session_summaries
                     WHERE created_at > $1
                       AND summary_text IS NOT NULL
@@ -699,7 +696,8 @@ class NateMemoryCrystallizer:
                         "text": _text,
                         "source": "wisdom_extraction",
                         "domain": "clinical",
-                        "scope": "global",
+                        # QUANTUM-CRYSTAL-ARCH: a session summary stays with its client
+                        "scope": f"user:{r['owner']}" if r.get("owner") else "admin_only",
                         "created_at": r["created_at"],
                     })
             except Exception as e:
@@ -799,7 +797,8 @@ class NateMemoryCrystallizer:
                         "text": _text,
                         "source": "community_wisdom",
                         "domain": "clinical",
-                        "scope": "global",
+                        # QUANTUM-CRYSTAL-ARCH: shared only after CoachN approves its queue entry
+                        "scope": "admin_only",
                         "created_at": r["created_at"],
                     })
             except Exception as e:
@@ -1620,7 +1619,10 @@ class NateMemoryCrystallizer:
         if _solo_ids:
             self._harvest_buffer = [f for f in self._harvest_buffer if id(f) not in _solo_ids]
 
-        clusters = self._cluster_by_domain(self._harvest_buffer)
+        # QUANTUM-CRYSTAL-ARCH: an approved lesson is never rewritten; a failed write waits for the next cycle
+        clusters = self._cluster_by_domain([
+            f for f in self._harvest_buffer
+            if (f.get("source"), f.get("scope")) != ("wisdom_extraction", "global")])
         crystals_created = solo_forged
 
         # Preserve unclustered fragments — they haven't had a chance to

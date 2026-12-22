@@ -892,7 +892,8 @@ const NightSchoolScreen = () => {
   const status = nsStatus || {};
 
   const handleApproveNote = async (noteId) => {
-    await apiFetch(`/api/night-school/notes/${noteId}/review`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) });
+    const result = await apiFetch(`/api/night-school/notes/${noteId}/review`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) });
+    if (!result) alert('Not approved. Only CoachN can approve lessons, in Coach Command > Night School > Lessons.');
     refreshNotes();
   };
   const handleRejectNote = async (noteId) => {

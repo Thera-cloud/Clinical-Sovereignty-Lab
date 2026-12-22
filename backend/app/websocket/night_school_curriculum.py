@@ -546,7 +546,9 @@ class NightSchoolCurriculum:
         if not learnings:
             return
         
-        active_learnings = [l for l in learnings if not l.get("deprecated", False)]
+        from app.services.lesson_approval import filter_shareable
+        
+        active_learnings = filter_shareable([l for l in learnings if not l.get("deprecated", False)])
         
         # Group by category
         by_category = {}

@@ -327,7 +327,8 @@ class LiminalCoachingEngine:
                     """
                     SELECT insight_type, content, effectiveness_score
                     FROM wisdom_extractions
-                    WHERE user_id = $1 AND approved = TRUE
+                    WHERE user_id = $1
+                      AND (approved = TRUE OR crystal_id IS NOT NULL OR source = 'live_session')
                     ORDER BY effectiveness_score DESC, extracted_at DESC
                     LIMIT 15
                     """,

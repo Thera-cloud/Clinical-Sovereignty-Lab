@@ -5973,7 +5973,7 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
           // --- Coach Tools ---
           _sectionHeader('COACH TOOLS', Icons.build_circle),
           _settingsCard([
-            _actionRow(Icons.school, 'Night School', 'Wisdom entries, curriculum & training', () {
+            _actionRow(Icons.school, 'Night School', 'Lessons to review, wisdom entries & training', () {
               Navigator.push(context, MaterialPageRoute(
                 builder: (_) => NightSchoolScreen(profile: _profileWithSessionToken()),
               ));

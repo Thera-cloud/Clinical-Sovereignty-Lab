@@ -306,15 +306,17 @@ class WisdomPipelineAuditor:
 
         # Check 3: Approved wisdom exists (pipeline completing full cycle)
         try:
-            approved = await conn.fetchval(
-                "SELECT COUNT(*) FROM wisdom_extractions WHERE approved = TRUE"
-            )
+            approved = 0
+            if await conn.fetchval("SELECT to_regclass('lesson_reviews') IS NOT NULL"):
+                approved = await conn.fetchval(
+                    "SELECT COUNT(*) FROM lesson_reviews WHERE approved_at IS NOT NULL AND approved_by = 'CoachN'"
+                )
             total_w = await conn.fetchval("SELECT COUNT(*) FROM wisdom_extractions")
             if total_w and total_w > 0:
                 if approved and approved > 0:
                     tab["checks"].append({"check": "approval_pipeline",
                                           "status": "TRUSTED",
-                                          "detail": f"{approved}/{total_w} wisdom entries approved"})
+                                          "detail": f"{approved}/{total_w} lessons approved by CoachN"})
                     tab["trusted"] += 1
                 else:
                     # Queue backlog is ops; pipeline health is extractions exist

@@ -170,7 +170,7 @@ class LivedWisdomService:
             rows = await conn.fetch(
                 """SELECT id, insight_type, content, effectiveness_score, source, extracted_at
                    FROM wisdom_extractions
-                   WHERE user_id = $1 AND approved = TRUE
+                   WHERE user_id = $1 AND (approved = TRUE OR crystal_id IS NOT NULL OR source = 'live_session')
                    ORDER BY effectiveness_score DESC, extracted_at DESC
                    LIMIT $2""",
                 user_id, limit,
@@ -193,7 +193,7 @@ class LivedWisdomService:
             rows = await conn.fetch(
                 """SELECT id, user_id, insight_type, content, effectiveness_score, source, extracted_at
                    FROM wisdom_extractions
-                   WHERE family_id = $1 AND approved = TRUE
+                   WHERE family_id = $1 AND (approved = TRUE OR crystal_id IS NOT NULL OR source = 'live_session')
                    ORDER BY effectiveness_score DESC, extracted_at DESC
                    LIMIT $2""",
                 family_id, limit,

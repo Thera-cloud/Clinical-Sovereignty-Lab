@@ -733,25 +733,8 @@ class CrystalDB:
         """Harvest from PostgreSQL tables (internal role only)."""
         fragments = []
         async with self._pool.acquire() as conn:
-            # ── wisdom_extractions ──
-            try:
-                rows = await conn.fetch("""
-                    SELECT content, insight_type, extracted_at
-                    FROM wisdom_extractions
-                    WHERE extracted_at > $1 AND approved = true
-                      AND content IS NOT NULL AND LENGTH(content) > 30
-                    ORDER BY extracted_at DESC LIMIT 50
-                """, cutoff)
-                for r in rows:
-                    fragments.append({
-                        "text": f"[Wisdom] {r['content'][:1500]}",
-                        "source": "wisdom_extraction",
-                        "domain": _classify_domain(r.get("insight_type", "")),
-                        "scope": "global",
-                        "created_at": r["extracted_at"],
-                    })
-            except Exception as e:
-                logger.warning("wisdom_extractions harvest: %s", e)
+            # wisdom_extractions is not read here. The backend crystallizer shares the
+            # text CoachN approved, and nothing else in that table may be shared.
 
             # ── conversation_history (aggregated, never individual) ──
             try:
@@ -1141,7 +1124,7 @@ class CrystalDB:
                 rows = await conn.fetch("""
                     SELECT id, crystal_text, domain, confidence
                     FROM nate_intelligence_crystals
-                    WHERE scope != 'archived'
+                    WHERE scope = 'global' AND user_id IS NULL
                       AND superseded_by IS NULL
                       AND confidence < 0.45
                     ORDER BY confidence ASC LIMIT 10
@@ -1664,6 +1647,14 @@ class SynthesisPipeline:
 # ═══════════════════════════════════════════════════════════════════
 
 def cluster_fragments(fragments: List[Dict]) -> List[Dict]:
+    """Cluster by domain within one scope, so private text never joins a shared crystal."""
+    by_scope: Dict[str, List[Dict]] = {}
+    for f in fragments:
+        by_scope.setdefault(f.get("scope", "global"), []).append(f)
+    return [c for group in by_scope.values() for c in _cluster_one_scope(group)]
+
+
+def _cluster_one_scope(fragments: List[Dict]) -> List[Dict]:
     """Domain-based clustering with affinity merging."""
     domain_groups: Dict[str, List[Dict]] = {}
     for f in fragments:
