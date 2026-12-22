@@ -122,6 +122,8 @@ def test_create_claude_buddy_is_free_inner_chamber_coachn(monkeypatch):
     assert profile["assigned_coach_id"] == "COACH_COACHN_ID"
     assert profile["ai_dependent"] is True
     assert profile["ai_model"] == "claude"
+    assert profile.get("ai_link_renewed_at")
+    assert ai.access_lapsed(profile) is False
     assert profile["family_role"] == "DEPENDENT"
     assert profile["tier"] == "DEPENDENT"
     assert profile["is_minor"] is False
@@ -372,10 +374,10 @@ def test_access_lapses_after_twenty_days(monkeypatch):
     assert ok is True
     _key, entry = _dependent(registry)
     profile = entry["profile"]
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    assert ai.login_decision(profile, guardian_online=False, now=start) == "lapsed"
-    assert ai.login_decision(profile, guardian_online=True, now=start) == "renew"
-    ai.stamp_joint_login(profile, now=start)
+    start = datetime.fromisoformat(profile["ai_link_renewed_at"])
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    assert ai.login_decision(profile, guardian_online=False, now=start) == "ok"
     inside = start + timedelta(days=20) - timedelta(seconds=1)
     outside = start + timedelta(days=20)
     assert ai.access_lapsed(profile, now=inside) is False
@@ -397,7 +399,9 @@ def test_joint_renewal_keeps_the_password(monkeypatch):
     _key, entry = _dependent(registry)
     before = entry["credentials"]["password"]
     profile = entry["profile"]
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    start = datetime.fromisoformat(profile["ai_link_renewed_at"])
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
     due = start + timedelta(days=20)
     decision = ai.login_decision(profile, guardian_online=True, now=due)
     if decision == "renew":
@@ -420,12 +424,80 @@ def test_bridge_refuses_lapsed_login_and_recover():
     assert "send_lapsed" in bridge
     assert "end_if_lapsed" in bridge
     module = (ROOT / "backend/app/services/ai_dependent_bridge.py").read_text(encoding="utf-8")
+    assert 'sys.modules.get("__main__")' in module
     recover = module.split("def recovery_refused", 1)[1].split("\ndef ", 1)[0]
     opened = module.split("def end_if_lapsed", 1)[1].split("\ndef ", 1)[0]
     assert "stamp_joint_login" not in recover
     assert "stamp_joint_login" not in opened
     assert "LAPSE_MESSAGE" in module
     assert "login_failed" not in module.split("async def _send_lapse", 1)[1].split("async def ", 1)[0]
+
+
+def test_bridge_prefers_running_main_module(monkeypatch):
+    import sys
+    import types
+
+    from app.services import ai_dependent_bridge as bridge_mod
+
+    fake = types.ModuleType("__main__")
+    fake.__file__ = "/app/app/websocket/bridge_server.py"
+    fake.load_registry = lambda: {}
+    fake.save_registry_async = lambda *a, **k: True
+    monkeypatch.setitem(sys.modules, "__main__", fake)
+    assert bridge_mod._bridge() is fake
+
+
+def test_create_saves_through_running_main_module(monkeypatch, tmp_path):
+    import asyncio
+    import sys
+    import types
+
+    from app.services.ai_dependent_bridge import create_ai_dependent_for_guardian
+
+    _enable(monkeypatch)
+    registry, _owner = _household()
+    saved = {}
+
+    async def _save(data, changed_keys=None):
+        saved["keys"] = list(changed_keys or [])
+        saved["has_dependent"] = any(
+            isinstance(entry, dict) and is_ai_dependent((entry.get("profile") or {}))
+            for key, entry in data.items()
+            if isinstance(key, str) and not key.startswith("_")
+        )
+        return True
+
+    fake = types.ModuleType("__main__")
+    fake.__file__ = "/app/app/websocket/bridge_server.py"
+    fake.load_registry = lambda: registry
+    fake.save_registry_async = _save
+    fake.VAULT_ROOT = tmp_path
+    fake.db_pool = None
+
+    class _Metrics:
+        def __init__(self, _root):
+            pass
+
+        def initialize_metrics(self, _profile):
+            return None
+
+    fake.MetricsEngine = _Metrics
+    fake._mark_account_created = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "__main__", fake)
+
+    ok, code, info = asyncio.run(
+        create_ai_dependent_for_guardian(
+            "HW_HEAD_TEST",
+            {"consent_accepted": True, "ai_model": "claude"},
+        )
+    )
+    assert ok is True
+    assert code == "AI_DEPENDENT_CREATED"
+    assert info.get("username") == "claude"
+    assert "password" not in info
+    assert saved.get("has_dependent") is True
+    assert "client_claude" in saved.get("keys", [])
+    assert "client_headtest" in saved.get("keys", [])
 
 
 def test_coach_lock_accepts_json_profile():
