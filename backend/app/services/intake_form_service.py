@@ -18,6 +18,12 @@ from app.constants.intake_questions import (
 
 logger = logging.getLogger("intake_form_service")
 
+
+async def _refuse_ai_clinical(conn, username: str) -> None:
+    from app.services.ai_dependent import user_is_ai_dependent_conn
+    if await user_is_ai_dependent_conn(conn, username):
+        raise ValueError("AI dependents are exempt from the clinical intake form")
+
 _STYLE_BLOCK_PATTERNS = (
     r"\bdiagnos(?:is|e|ed|ing)\b",
     r"\bptsd\b",
@@ -179,6 +185,9 @@ async def _audit_write(
 
 
 async def get_client_intake(conn, username: str, hardware_id: Optional[str]) -> Dict[str, Any]:
+    from app.services.ai_dependent import exempt_intake_payload, user_is_ai_dependent_conn
+    if await user_is_ai_dependent_conn(conn, username):
+        return exempt_intake_payload()
     await ensure_intake_row(conn, username, hardware_id)
     row = await conn.fetchrow("SELECT * FROM intake_form WHERE user_id = $1", username)
     data = _row_to_dict(row)
@@ -199,6 +208,7 @@ async def update_client_answer(
 ) -> Dict[str, Any]:
     if question_id not in ALL_QUESTION_FIELDS:
         raise ValueError("Unknown question_id")
+    await _refuse_ai_clinical(conn, username)
     if question_id in SECTION1_ENUM_FIELDS and value not in SECTION1_ENUM_FIELDS[question_id]:
         raise ValueError(f"Invalid enum value for {question_id}")
 
@@ -294,6 +304,7 @@ async def update_coach_section2_answer(
 ) -> Dict[str, Any]:
     if question_id not in SECTION2_FIELDS:
         raise PermissionError("Coaches may edit section 2 only")
+    await _refuse_ai_clinical(conn, username)
     old_value = await conn.fetchval(
         f"SELECT {question_id} FROM intake_form WHERE user_id = $1",
         username,
@@ -324,6 +335,7 @@ async def update_coach_style_guidance(
     guidance: str,
     coach_username: str,
 ) -> Dict[str, Any]:
+    await _refuse_ai_clinical(conn, username)
     ok, err = validate_style_guidance_text(guidance)
     if not ok:
         raise ValueError(err or "Invalid style guidance")
@@ -355,6 +367,17 @@ async def update_coach_style_guidance(
 
 
 async def get_intake_summary(conn, username: str) -> Dict[str, Any]:
+    from app.services.ai_dependent import exempt_intake_payload, user_is_ai_dependent_conn
+    if await user_is_ai_dependent_conn(conn, username):
+        payload = exempt_intake_payload()
+        return {
+            "exempt": True,
+            "reason": "ai_dependent",
+            "section_1_completion_pct": payload["section_1_completion_pct"],
+            "section_1_status": "exempt",
+            "section_2_status": "exempt",
+            "has_any_answers": False,
+        }
     row = await conn.fetchrow("SELECT * FROM intake_form WHERE user_id = $1", username)
     if not row:
         return {
@@ -417,7 +440,9 @@ def iter_identity_forge_pairs(conversation: Any) -> List[Tuple[int, str, str]]:
     user_turns = [
         str(m.get("content") or "").strip()
         for m in _coerce_conversation_history(conversation)
-        if (m.get("role") or "") == "user" and str(m.get("content") or "").strip()
+        if (m.get("role") or "") == "user"
+        and m.get("kind") != "question"
+        and str(m.get("content") or "").strip()
     ]
     pairs: List[Tuple[int, str, str]] = []
     for idx, (turn, label) in enumerate(_IDENTITY_FORGE_LABELS):
@@ -466,7 +491,20 @@ async def get_identity_forge_for_nate(conn, username: str) -> str:
 
 async def get_nate_client_memory(conn, username: str) -> str:
     """Form intake + Identity Forge for chat and voice prompts."""
+    from app.services.ai_dependent import AI_CLIENT_NOTE, user_is_ai_dependent_conn
+    note = ""
+    try:
+        if await user_is_ai_dependent_conn(conn, username):
+            note = AI_CLIENT_NOTE
+    except Exception as exc:
+        logger.warning("AI client note lookup failed: %s", exc)
     parts: List[str] = []
+    if note:
+        parts.append(note)
+        forge = await get_identity_forge_for_nate(conn, username)
+        if forge:
+            parts.append(forge)
+        return "\n\n".join(parts)
     form = await get_section1_for_nate(conn, username)
     if form:
         parts.append(form)
@@ -477,6 +515,9 @@ async def get_nate_client_memory(conn, username: str) -> str:
 
 
 async def get_section1_for_nate(conn, username: str) -> str:
+    from app.services.ai_dependent import user_is_ai_dependent_conn
+    if await user_is_ai_dependent_conn(conn, username):
+        return ""
     row = await conn.fetchrow(
         """
         SELECT user_id, coach_nate_style_guidance, {}
@@ -659,6 +700,7 @@ async def mark_section2_complete(
     username: str,
     completed_by: str,
 ) -> Dict[str, Any]:
+    await _refuse_ai_clinical(conn, username)
     await conn.execute(
         """
         UPDATE intake_form
@@ -705,6 +747,7 @@ async def send_intake_reminder(
     override_reason: Optional[str],
     notification_system,
 ) -> Dict[str, Any]:
+    await _refuse_ai_clinical(conn, username)
     status = await get_reminder_status(conn, username)
     if not status["can_send_now"] and not override_rate_limit:
         raise PermissionError("Reminder rate-limited")

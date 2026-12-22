@@ -140,8 +140,14 @@ async def generate_daily_panels(sid: str, db_pool, skip_check=None) -> dict[str,
                     logger.warning("Manifestation suffix failed for %s: %s", uid, _man_err)
                 try:
                     from app.sse.thera_world_engine import apply_protagonist_gender_lock
+                    from app.services.ai_dependent import user_is_ai_dependent as _ai_dep_lookup
+                    _ai_dep = False
+                    try:
+                        _ai_dep = await _ai_dep_lookup(db_pool, uid)
+                    except Exception:
+                        _ai_dep = False
                     prompt = apply_protagonist_gender_lock(
-                        prompt, _cvis or "", arch_hint or "")
+                        prompt, _cvis or "", arch_hint or "", ai_dependent=_ai_dep)
                 except Exception as _glock_err:
                     logger.warning("Gender lock failed for %s: %s", uid, _glock_err)
                 h = hashlib.md5(prompt.encode()).hexdigest()[:12]

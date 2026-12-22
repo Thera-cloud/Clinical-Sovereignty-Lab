@@ -72,19 +72,28 @@ AGE_GATED_INTAKE_OVERRIDES = {
 }
 
 
-def get_intake_prompt(turn: int, user_name: str, age_tier: str = "adult") -> str:
+def get_intake_prompt(turn: int, user_name: str, age_tier: str = "adult", ai_dependent: bool = False) -> str:
     overrides = AGE_GATED_INTAKE_OVERRIDES.get(age_tier, {})
+    text = ""
     if turn in overrides:
-        return overrides[turn].replace("{name}", user_name)
-    for num, _, text in INTAKE_PROMPTS:
-        if num == turn:
-            return text.replace("{name}", user_name)
-    return ""
+        text = overrides[turn].replace("{name}", user_name)
+    else:
+        for num, _, prompt in INTAKE_PROMPTS:
+            if num == turn:
+                text = prompt.replace("{name}", user_name)
+                break
+    if ai_dependent and turn == 1 and text:
+        from app.services.ai_dependent import AI_INTAKE_OPENING_NOTE
+        return text + AI_INTAKE_OPENING_NOTE
+    return text
 
 
 def _keyword_fallback_extraction(conversation: list) -> dict:
     """Extract intake fields directly from conversation turns when LLM fails."""
-    user_turns = [m["content"] for m in conversation if m.get("role") == "user"]
+    user_turns = [
+        m["content"] for m in conversation
+        if m.get("role") == "user" and m.get("kind") != "question" and (m.get("content") or "").strip()
+    ]
     data: dict = {}
     if len(user_turns) >= 2:
         data["presenting_concern"] = user_turns[1][:300]
@@ -220,7 +229,7 @@ async def _apply_symbol_safety_intake(conversation: list, user_id: str, db_pool,
     return written
 
 
-async def _generate_archetype_image(user_id: str, data: dict, db_pool) -> str | None:
+async def _generate_archetype_image(user_id: str, data: dict, db_pool, *, ai_dependent: bool = False) -> str | None:
     """Generate archetype image from character_visual + archetype_hint, store in R2."""
     char_vis = data.get("character_visual", "")
     archetype = data.get("archetype_hint", "explorer")
@@ -232,6 +241,11 @@ async def _generate_archetype_image(user_id: str, data: dict, db_pool) -> str | 
         prompt = (f"{char_vis[:200]}, standing at the edge of a dark misty forest, "
                   f"{archetype} archetype, painterly style, muted warm palette with golden light accents, "
                   f"no text, no words, no lettering")
+        if ai_dependent:
+            from app.services.ai_dependent import explicit_sex_lock_fragment
+            lock = explicit_sex_lock_fragment(char_vis, archetype)
+            if lock:
+                prompt = f"{prompt}, {lock}"
         image_bytes = await generate_image(prompt)
         r2_key = f"sse/archetype/{user_id}/archetype.png"
         r2_url = await store_image(image_bytes, r2_key)
@@ -249,15 +263,21 @@ async def _generate_archetype_image(user_id: str, data: dict, db_pool) -> str | 
         return None
 
 
-async def extract_intake_data(conversation: list, db_pool, user_id: str) -> dict:
+async def extract_intake_data(
+    conversation: list, db_pool, user_id: str, *,
+    status: str = "complete", generate_image: bool = True, ai_dependent: bool = False,
+) -> dict:
     """Call Grok to extract structured identity data from the 10-turn intake."""
     import httpx
     url = os.getenv("NATE_CHAT_URL", "")
     key = os.getenv("XAI_API_KEY", "") or os.getenv("NATE_CHAT_KEY", "")
     model = os.getenv("NATE_CHAT_MODEL", "grok-3-mini")
 
-    conv_text = "\n".join(f"{'Nate' if m.get('role')=='assistant' else 'User'}: {m.get('content','')}"
-                          for m in conversation)
+    conv_text = "\n".join(
+        f"{'Nate' if m.get('role')=='assistant' else 'User'}: {m.get('content','')}"
+        for m in conversation
+        if m.get("kind") not in ("question", "question_reply")
+    )
     sys_prompt = (
         "Extract identity and clinical data from this intake conversation. "
         "Return JSON only with these keys: character_visual, cultural_context, "
@@ -267,18 +287,26 @@ async def extract_intake_data(conversation: list, db_pool, user_id: str) -> dict
         "recommended_storyboard, clinical_eligibility_estimate (0.0-1.0), "
         "safety_flags (array), language_notes."
     )
+    if ai_dependent:
+        sys_prompt += (
+            " The speaker is an AI, not a human. Record their words as given. "
+            "Do not invent a human biography. If they say a question does not apply, "
+            "keep that phrase. archetype_hint is only a suggestion."
+        )
     data = {}
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={"model": model, "max_tokens": 600, "temperature": 0.3,
-                      "messages": [{"role": "system", "content": sys_prompt},
-                                   {"role": "user", "content": conv_text}]})
-            raw = r.json().get("choices", [{}])[0].get("message", {}).get("content", "{}")
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            data = json.loads(m.group()) if m else {}
-    except Exception as e:
-        logger.warning("Identity extraction failed: %s", e)
+    skip_model = os.getenv("ENVIRONMENT") == "test" or not url or not key
+    if not skip_model:
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={"model": model, "max_tokens": 600, "temperature": 0.3,
+                          "messages": [{"role": "system", "content": sys_prompt},
+                                       {"role": "user", "content": conv_text}]})
+                raw = r.json().get("choices", [{}])[0].get("message", {}).get("content", "{}")
+                m = re.search(r"\{.*\}", raw, re.DOTALL)
+                data = json.loads(m.group()) if m else {}
+        except Exception as e:
+            logger.warning("Identity extraction failed: %s", e)
 
     if not data.get("character_visual"):
         logger.warning("LLM extraction returned empty for %s — falling back to keyword extraction", user_id)
@@ -301,9 +329,18 @@ async def extract_intake_data(conversation: list, db_pool, user_id: str) -> dict
             data.get("wound_indicator"), data.get("strength_indicator"), data.get("recommended_storyboard"),
             data.get("clinical_eligibility_estimate", 0.5), json.dumps(data.get("safety_flags", [])),
             data.get("language_notes"), json.dumps(conversation)]
-    ph = ",".join(f"${i+1}" for i in range(len(vals)))
+    final_status = "awaiting_archetype" if status == "awaiting_archetype" else "complete"
+    vals.append(final_status)
+    ph = ",".join(f"${i+1}" for i in range(len(vals) - 1))
+    status_ph = f"${len(vals)}"
+    completed_expr = f"CASE WHEN {status_ph} = 'complete' THEN NOW() ELSE NULL END"
     async with db_pool.acquire() as conn:
-        await conn.execute(f"INSERT INTO sse_identity_forge ({cols}) VALUES({ph},'complete',NOW()) ON CONFLICT(user_id) DO UPDATE SET {upd},status='complete',completed_at=NOW()", *vals)
+        await conn.execute(
+            f"INSERT INTO sse_identity_forge ({cols}) VALUES({ph},{status_ph},{completed_expr}) "
+            f"ON CONFLICT(user_id) DO UPDATE SET {upd},status=EXCLUDED.status,"
+            f"completed_at=CASE WHEN EXCLUDED.status='complete' THEN NOW() ELSE NULL END",
+            *vals,
+        )
         # Propagate archetype identity to the journey so the Thera-World engine
         # weaves the user's character into every panel (narrative + image).
         try:
@@ -324,9 +361,12 @@ async def extract_intake_data(conversation: list, db_pool, user_id: str) -> dict
     if not data.get("character_visual"):
         logger.error("INTAKE EXTRACTION FAILED for %s — character_visual is NULL after LLM + fallback", user_id)
 
-    archetype_url = await _generate_archetype_image(user_id, data, db_pool)
-    if archetype_url:
-        data["archetype_image_url"] = archetype_url
+    if generate_image and final_status == "complete":
+        archetype_url = await _generate_archetype_image(
+            user_id, data, db_pool, ai_dependent=ai_dependent,
+        )
+        if archetype_url:
+            data["archetype_image_url"] = archetype_url
 
     symbol_exclusions = await _apply_symbol_safety_intake(conversation, user_id, db_pool, data)
     if symbol_exclusions:
@@ -337,6 +377,51 @@ async def extract_intake_data(conversation: list, db_pool, user_id: str) -> dict
     except Exception as exc:
         logger.warning("Identity forge crystal persist failed for %s: %s", user_id, exc)
 
+    return data
+
+
+async def commit_archetype_choice(
+    user_id: str, chosen: str, custom_text: str, conversation: list, db_pool,
+) -> dict:
+    """Write the archetype the AI dependent chose. The derived hint was only a suggestion."""
+    visual = ""
+    if db_pool:
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT character_visual FROM sse_identity_forge WHERE user_id = $1",
+                user_id,
+            )
+            visual = ((row["character_visual"] if row else "") or "").strip()
+            extra = (custom_text or "").strip()
+            if chosen == "custom" and extra and extra not in visual:
+                visual = f"{visual} {extra}".strip()
+            status = await conn.execute(
+                """
+                UPDATE sse_identity_forge
+                SET archetype_hint = $1,
+                    character_visual = $2,
+                    status = 'complete',
+                    completed_at = NOW(),
+                    conversation_history = $3::jsonb
+                WHERE user_id = $4
+                """,
+                chosen, visual, json.dumps(conversation), user_id,
+            )
+            if status == "UPDATE 0":
+                await conn.execute(
+                    """
+                    INSERT INTO sse_identity_forge
+                        (forge_id, user_id, character_visual, archetype_hint,
+                         conversation_history, status, completed_at)
+                    VALUES ($1, $2, $3, $4, $5::jsonb, 'complete', NOW())
+                    """,
+                    str(uuid.uuid4()), user_id, visual, chosen, json.dumps(conversation),
+                )
+    data = {"archetype_hint": chosen, "character_visual": visual}
+    if db_pool:
+        url = await _generate_archetype_image(user_id, data, db_pool, ai_dependent=True)
+        if url:
+            data["archetype_image_url"] = url
     return data
 
 

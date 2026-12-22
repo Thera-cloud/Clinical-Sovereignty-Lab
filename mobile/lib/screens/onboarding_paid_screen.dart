@@ -551,6 +551,32 @@ class _OnboardingPaidScreenState extends State<OnboardingPaidScreen>
   }
 }
 
+bool profileIsAiDependent(Map profile) {
+  bool flagged(Map data) {
+    final flag = data['ai_dependent'];
+    if (flag == true) return true;
+    if (flag is String && ['true', '1', 'yes'].contains(flag.toLowerCase())) return true;
+    final model = data['ai_model'];
+    return model is String && model.trim().isNotEmpty;
+  }
+
+  if (flagged(profile)) return true;
+  final nested = profile['profile_data'];
+  if (nested is Map && flagged(Map<String, dynamic>.from(nested))) return true;
+  if (nested is String) {
+    try {
+      final decoded = jsonDecode(nested);
+      if (decoded is Map && flagged(Map<String, dynamic>.from(decoded))) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
+const aiIntakeOpeningNote =
+    ' You are here as an AI. Answer as yourself. '
+    'If a question does not apply, say so. '
+    'You can ask me a question before you answer.';
+
 // --- Intake Conversation Screen (11-turn Identity Forge) ---
 
 class IntakeConversationScreen extends StatefulWidget {
@@ -566,12 +592,14 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
   final _scr = ScrollController();
   final List<Map<String, String>> _msgs = [];
   List<Map<String, dynamic>> _hist = [];
-  int _turn = 1; bool _busy = false, _done = false;
+  int _turn = 1; bool _busy = false, _done = false, _choosingArchetype = false;
+  bool get _ai => profileIsAiDependent(widget.profileWithToken);
   String get _uid => (widget.profileWithToken['hardware_id'] ?? widget.profileWithToken['id'] ?? '').toString();
   String get _name => (widget.profileWithToken['name'] ?? widget.profileWithToken['username'] ?? 'friend').toString();
   String get _tok => (widget.profileWithToken['token'] ?? '').toString();
   @override void initState() { super.initState();
-    final p = "Hi $_name. I'm Little Nate. Before we begin, I want to take a few minutes to get to know you — not through a form, but through a conversation. That's how I work. Is that okay?";
+    var p = "Hi $_name. I'm Little Nate. Before we begin, I want to take a few minutes to get to know you — not through a form, but through a conversation. That's how I work. Is that okay?";
+    if (_ai) p += aiIntakeOpeningNote;
     _msgs.add({'role': 'assistant', 'text': p}); _hist.add({'role': 'assistant', 'content': p});
   }
   Future<void> _send() async {
@@ -584,9 +612,12 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
       ).timeout(const Duration(seconds: 30));
       if (r.statusCode >= 200 && r.statusCode < 300) {
         final d = jsonDecode(r.body);
-        setState(() { _turn = d['turn'] ?? _turn + 1; _msgs.add({'role': 'assistant', 'text': d['nate_message'] ?? ''});
-          _hist = List<Map<String, dynamic>>.from(d['conversation_history'] ?? _hist); _done = d['complete'] == true; });
-        _down(); if (_done) { await Future.delayed(const Duration(seconds: 3)); if (mounted) widget.onComplete(); }
+        final complete = d['complete'] == true;
+        setState(() { _turn = d['turn'] ?? _turn; _msgs.add({'role': 'assistant', 'text': d['nate_message'] ?? ''});
+          _hist = List<Map<String, dynamic>>.from(d['conversation_history'] ?? _hist);
+          _choosingArchetype = d['awaiting_archetype_choice'] == true;
+          _done = complete; });
+        _down(); if (complete) { await Future.delayed(const Duration(seconds: 3)); if (mounted) widget.onComplete(); }
       }
     } catch (e) { debugPrint('[Intake] $e'); }
     if (mounted) setState(() => _busy = false);
@@ -597,7 +628,7 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
   @override void dispose() { _ctrl.dispose(); _scr.dispose(); super.dispose(); }
   @override Widget build(BuildContext context) => Scaffold(backgroundColor: _bg,
     appBar: AppBar(backgroundColor: _bg, elevation: 0,
-      title: Text('Getting to know you — $_turn/11', style: const TextStyle(color: _ts, fontSize: 14, fontFamily: 'DM Sans')),
+      title: Text(_choosingArchetype ? 'Your archetype — you decide' : 'Getting to know you — $_turn/11', style: const TextStyle(color: _ts, fontSize: 14, fontFamily: 'DM Sans')),
       leading: IconButton(icon: const Icon(Icons.close, color: _ts), onPressed: () => Navigator.pop(context))),
     body: Column(children: [
       LinearProgressIndicator(value: _turn / 11, backgroundColor: Colors.white10, valueColor: const AlwaysStoppedAnimation(_cy), minHeight: 2),
@@ -619,10 +650,14 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
         decoration: const BoxDecoration(color: Color(0xFF0A0A0A), border: Border(top: BorderSide(color: Color(0xFF222222)))),
         child: Row(children: [
           Expanded(child: Semantics(
-            label: 'Theraworld intake answer',
+            label: _choosingArchetype
+                ? 'Archetype decision. The suggestion is not final. You decide.'
+                : 'Identity Forge answer. You can answer as an AI, say a question does not apply, or ask Little Nate a question.',
             textField: true,
             child: TextField(controller: _ctrl, style: const TextStyle(color: Colors.white, fontSize: 15), maxLines: 3, minLines: 1,
-            decoration: InputDecoration(hintText: 'Share with Nate...', hintStyle: TextStyle(color: _ts.withOpacity(0.5)),
+            decoration: InputDecoration(
+              hintText: _choosingArchetype ? 'Accept the suggestion, or name your own' : 'Share with Nate...',
+              hintStyle: TextStyle(color: _ts.withOpacity(0.5)),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
               filled: true, fillColor: const Color(0xFF111111), contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
             onSubmitted: (_) => _send()))),

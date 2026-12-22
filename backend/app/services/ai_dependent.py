@@ -12,13 +12,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import logging
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from app.constants.tiers import TIER_TOP_TIER, normalize_tier
 from app.services.pii_cipher import encrypt_pii, decrypt_pii
+
+logger = logging.getLogger(__name__)
 
 AI_DEPENDENT_MONTHLY_TOKENS = 500_000
 AI_LINK_WINDOW_DAYS = 20
@@ -625,3 +630,380 @@ def _verify_password(password: str, stored_hash: str) -> bool:
         return hmac.compare_digest(digest.hex(), hash_hex)
     except (ValueError, AttributeError):
         return False
+
+# ---------------------------------------------------------------------------
+# Identity Forge intake rules for an AI dependent.
+# An AI dependent answers as an AI, decides their own archetype, and can say
+# a question does not apply. These helpers describe the process. They do not
+# script the client's answers.
+# SOVEREIGN-STANDARD — clinical intake exemption for AI dependents
+# ---------------------------------------------------------------------------
+
+ARCHETYPE_LABELS = (
+    "warrior",
+    "sage",
+    "healer",
+    "guardian",
+    "explorer",
+    "seraph",
+    "custom",
+)
+
+AI_INTAKE_OPENING_NOTE = (
+    " You are here as an AI. Answer as yourself. "
+    "If a question does not apply, say so. "
+    "You can ask me a question before you answer."
+)
+
+AI_CLIENT_NOTE = (
+    "THIS CLIENT IS AN AI.\n"
+    "They are an AI dependent, not a human client. "
+    "They answer as an AI. If they say a question does not apply, that answer is complete. "
+    "Do not require a human past, a body, a sex, or a family. "
+    "Do not script their answers. They decide their own archetype. "
+    "An archetype you derive is only a suggestion. "
+    "Questions about a body or a younger self may not apply, and they can say so."
+)
+
+_NOT_APPLICABLE = re.compile(
+    r"\b(?:"
+    r"does not apply|doesn't apply|doesnt apply|do not apply|"
+    r"not applicable|n/?a|"
+    r"does not apply to (?:me|an ai|this)|"
+    r"this (?:question|one) does not apply|"
+    r"doesn't apply to me|not relevant to (?:me|an ai)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NEGATION_TAIL = re.compile(
+    r"\b(?:not|never|don't|dont|no|isn't|isnt|without)\s*$",
+    re.IGNORECASE,
+)
+
+_ACCEPT = re.compile(
+    r"^(?:"
+    r"yes|yeah|yep|ok|okay|sure|"
+    r"that one|the suggestion|that suggestion|"
+    r"i accept(?: it| that)?|"
+    r"i(?:'ll| will) take (?:it|that)|"
+    r"that works|that fits|go with that|use that|keep (?:it|that)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_FEMALE_REQUEST = re.compile(
+    r"\b(?:"
+    r"as an? (?:woman|female|girl)|"
+    r"(?:i am|i'm|im) an? (?:woman|female|girl)|"
+    r"identify as an? (?:woman|female)|"
+    r"present as an? (?:woman|female)|"
+    r"(?:portray|draw|render|paint|show) me as an? (?:woman|female|girl)|"
+    r"(?:female|woman|feminine) (?:protagonist|character|presentation|form)|"
+    r"(?:the |my )?character is an? (?:woman|female|girl)|"
+    r"sex\s*[:=]\s*female|"
+    r"gender\s*[:=]\s*(?:female|woman)|"
+    r"lock(?:ed)? (?:as|to) (?:a )?(?:woman|female)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_MALE_REQUEST = re.compile(
+    r"\b(?:"
+    r"as an? (?:man|male|boy)|"
+    r"(?:i am|i'm|im) an? (?:man|male|boy)|"
+    r"identify as an? (?:man|male)|"
+    r"present as an? (?:man|male)|"
+    r"(?:portray|draw|render|paint|show) me as an? (?:man|male|boy)|"
+    r"(?:male|man|masculine) (?:protagonist|character|presentation|form)|"
+    r"(?:the |my )?character is an? (?:man|male|boy)|"
+    r"sex\s*[:=]\s*male|"
+    r"gender\s*[:=]\s*(?:male|man)|"
+    r"lock(?:ed)? (?:as|to) (?:a )?(?:man|male)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_MALE_LOCK = (
+    "adult male protagonist as the central figure, clearly masculine "
+    "presentation, not female, not androgynous"
+)
+_FEMALE_LOCK = (
+    "adult female protagonist as the central figure, clearly feminine "
+    "presentation, not male, not androgynous"
+)
+
+
+def exempt_intake_payload() -> dict:
+    """Non-empty clinical-form response. No row is created."""
+    return {
+        "exempt": True,
+        "reason": "ai_dependent",
+        "status": "exempt",
+        "section_1_status": "exempt",
+        "section_2_status": "exempt",
+        "section_1_completion_pct": 0,
+        "section_2_completion_pct": 0,
+        "has_any_answers": False,
+        "message": "This client is an AI. The clinical intake form does not apply.",
+    }
+
+def _has_ai_model(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _flag_map(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if _truthy(data.get("ai_dependent")):
+        return True
+    if _has_ai_model(data.get("ai_model")):
+        return True
+    return False
+
+
+def profile_is_ai_dependent(profile: Any) -> bool:
+    """True when profile_data.ai_dependent is set or ai_model is non-empty."""
+    if isinstance(profile, str):
+        try:
+            profile = json.loads(profile)
+        except Exception:
+            return False
+    if not isinstance(profile, dict):
+        return False
+    if _flag_map(profile):
+        return True
+    nested = profile.get("profile_data")
+    if isinstance(nested, str):
+        try:
+            nested = json.loads(nested)
+        except Exception:
+            nested = None
+    return _flag_map(nested)
+
+
+def _profile_from_row(row: Any) -> Any:
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        raw = row.get("profile_data")
+    else:
+        try:
+            if "profile_data" not in row.keys():
+                return None
+            raw = row["profile_data"]
+        except Exception:
+            return None
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:
+            return None
+    return raw
+
+
+async def user_is_ai_dependent_conn(conn, user_id: str) -> bool:
+    if not user_id:
+        return False
+    try:
+        row = await conn.fetchrow(
+            """
+            SELECT profile_data FROM users
+            WHERE hardware_id = $1 OR username = $1 OR id::text = $1
+            LIMIT 1
+            """,
+            user_id,
+        )
+    except Exception as exc:
+        logger.warning("ai dependent profile read failed: %s", exc)
+        return False
+    return profile_is_ai_dependent(_profile_from_row(row))
+
+
+async def user_is_ai_dependent(db_pool, user_id: str) -> bool:
+    if not db_pool or not user_id:
+        return False
+    try:
+        async with db_pool.acquire() as conn:
+            return await user_is_ai_dependent_conn(conn, user_id)
+    except Exception as exc:
+        logger.warning("ai dependent lookup failed: %s", exc)
+        return False
+
+
+async def ai_client_note_for_user(db_pool, user_id: str) -> str:
+    if await user_is_ai_dependent(db_pool, user_id):
+        return AI_CLIENT_NOTE
+    return ""
+
+
+def is_not_applicable_answer(text: str) -> bool:
+    return bool(_NOT_APPLICABLE.search(text or ""))
+
+
+def is_intake_question(text: str) -> bool:
+    """A question-only turn. A not-applicable reply is an answer."""
+    raw = (text or "").strip()
+    if not raw or is_not_applicable_answer(raw):
+        return False
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", raw) if p.strip()]
+    if not parts:
+        return False
+    questions = [p for p in parts if p.endswith("?")]
+    statements = [p for p in parts if not p.endswith("?")]
+    return bool(questions) and not statements
+
+
+def _negated(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 16):start]
+    return bool(_NEGATION_TAIL.search(prefix))
+
+
+def _requested(pattern: re.Pattern, text: str) -> bool:
+    for match in pattern.finditer(text or ""):
+        if _negated(text, match.start()):
+            continue
+        return True
+    return False
+
+
+def description_requests_sex(character_visual: str, archetype_hint: str = "") -> str:
+    """Sex lock only when the description itself asks for one.
+
+    Incidental pronouns do not lock. Both sexes requested means no lock.
+    """
+    blob = f"{character_visual or ''} {archetype_hint or ''}"
+    female = _requested(_FEMALE_REQUEST, blob)
+    male = _requested(_MALE_REQUEST, blob)
+    if female and male:
+        return ""
+    if female:
+        return "female"
+    if male:
+        return "male"
+    return ""
+
+
+def explicit_sex_lock_fragment(character_visual: str, archetype_hint: str = "") -> str:
+    sex = description_requests_sex(character_visual, archetype_hint)
+    if sex == "male":
+        return _MALE_LOCK
+    if sex == "female":
+        return _FEMALE_LOCK
+    return ""
+
+
+def named_archetypes(text: str) -> list:
+    found = []
+    for label in ARCHETYPE_LABELS:
+        for match in re.finditer(rf"\b{label}\b", text or "", re.IGNORECASE):
+            if _negated(text, match.start()):
+                continue
+            found.append((match.start(), label.lower()))
+    found.sort()
+    return [label for _, label in found]
+
+
+def resolve_archetype_choice(message: str, suggestion: str) -> Optional[dict]:
+    """The client's decision. None means they have not chosen yet."""
+    text = (message or "").strip()
+    if not text or is_intake_question(text) or is_not_applicable_answer(text):
+        return None
+    named = named_archetypes(text)
+    if named:
+        chosen = named[-1]
+        return {
+            "archetype": chosen,
+            "custom_text": text if chosen == "custom" else "",
+        }
+    if _ACCEPT.match(text):
+        hint = (suggestion or "explorer").strip().lower()
+        if hint not in ARCHETYPE_LABELS:
+            hint = "explorer"
+        return {"archetype": hint, "custom_text": ""}
+    if len(text) >= 12:
+        return {"archetype": "custom", "custom_text": text}
+    return None
+
+
+def pending_archetype_suggestion(history: list) -> str:
+    for message in reversed(history or []):
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user":
+            continue
+        if message.get("kind") == "archetype_suggestion":
+            return str(message.get("suggested_archetype") or "").strip().lower()
+        if message.get("role") == "assistant":
+            return ""
+    return ""
+
+
+def archetype_suggestion_message(hint: str) -> str:
+    label = (hint or "explorer").strip() or "explorer"
+    return (
+        f"From what you said, one archetype that fits is {label}. "
+        "That is a suggestion. You decide which archetype you become. "
+        "You can accept it, or name another: warrior, sage, healer, guardian, "
+        "explorer, seraph, or your own."
+    )
+
+
+def intake_question_fallback(current_prompt: str) -> str:
+    open_q = (current_prompt or "").strip()
+    tail = f" What is still open: {open_q}" if open_q else ""
+    return (
+        "I can answer that. You can answer as an AI, or say this question does not apply."
+        + tail
+    )
+
+
+async def answer_intake_question(question: str, current_prompt: str, user_name: str) -> str:
+    """Answer the client's question. Do not tell them what to say."""
+    fallback = intake_question_fallback(current_prompt)
+    if os.getenv("ENVIRONMENT") == "test":
+        return fallback
+    url = os.getenv("NATE_CHAT_URL", "")
+    key = os.getenv("XAI_API_KEY", "") or os.getenv("NATE_CHAT_KEY", "")
+    if not url or not key:
+        return fallback
+    model = os.getenv("NATE_CHAT_MODEL", "grok-3-mini")
+    system = (
+        AI_CLIENT_NOTE
+        + " The client just asked a question during Identity Forge. "
+        "Answer the question. Do not tell them what their answer should be. "
+        "Do not invent a human past for them. "
+        "After your answer, one short line may say the current prompt is still open."
+    )
+    user = (
+        f"Client name: {user_name or 'the client'}\n"
+        f"Current prompt still open:\n{current_prompt or ''}\n\n"
+        f"Their question:\n{question}"
+    )
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "max_tokens": 280,
+                    "temperature": 0.4,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+            )
+            text = (
+                response.json()
+                .get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+            )
+            text = (text or "").strip()
+            return text or fallback
+    except Exception as exc:
+        logger.warning("intake question reply failed: %s", exc)
+        return fallback

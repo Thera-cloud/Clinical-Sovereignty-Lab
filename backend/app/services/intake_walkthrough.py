@@ -747,6 +747,10 @@ async def handle_intake_walkthrough_turn(
     if not username:
         return {"handled": False}
 
+    from app.services.ai_dependent import profile_is_ai_dependent
+    if profile_is_ai_dependent(profile):
+        return {"handled": False}
+
     st = _state(uid)
 
     async with db_pool.acquire() as conn:

@@ -466,11 +466,17 @@ async def determine_character(
     return name, visual
 
 
-def _protagonist_gender_lock(character_visual: str, archetype_hint: str = "") -> str:
+def _protagonist_gender_lock(
+    character_visual: str, archetype_hint: str = "", *, ai_dependent: bool = False,
+) -> str:
     """Hard sex lock for image prompts — prevents hero→female drift (LetsGoBill).
 
+    An AI dependent is unlocked unless their own description asks for a sex.
     Returns a short fragment to append, or '' if undetermined.
     """
+    if ai_dependent:
+        from app.services.ai_dependent import explicit_sex_lock_fragment
+        return explicit_sex_lock_fragment(character_visual, archetype_hint)
     blob = f"{character_visual or ''} {archetype_hint or ''}".lower()
     if not blob.strip():
         return ""
@@ -523,9 +529,9 @@ async def _append_story_bible_visuals(
 
 
 def apply_protagonist_gender_lock(image_prompt: str, character_visual: str,
-                                  archetype_hint: str = "") -> str:
+                                  archetype_hint: str = "", *, ai_dependent: bool = False) -> str:
     """Append gender lock once if missing from prompt."""
-    lock = _protagonist_gender_lock(character_visual, archetype_hint)
+    lock = _protagonist_gender_lock(character_visual, archetype_hint, ai_dependent=ai_dependent)
     if not lock or not (image_prompt or "").strip():
         return image_prompt or ""
     if "clearly masculine" in image_prompt.lower() or "clearly feminine" in image_prompt.lower():
@@ -872,7 +878,10 @@ async def compose_journey_narrative(
                     "SELECT conversation_history FROM sse_identity_forge WHERE user_id = $1", user_id)
             if conv_hist:
                 turns = json.loads(conv_hist) if isinstance(conv_hist, str) else conv_hist
-                user_turns = [m["content"] for m in turns if m.get("role") == "user"]
+                user_turns = [
+                    m["content"] for m in turns
+                    if m.get("role") == "user" and m.get("kind") != "question"
+                ]
                 intake_themes = "; ".join(t[:80] for t in user_turns[2:8] if t)
         except Exception as _intake_err:
             logger.warning("TheraWorld: intake theme extraction failed: %s", _intake_err)
@@ -884,7 +893,16 @@ async def compose_journey_narrative(
         _protag_desc = f"a {archetype_hint or 'journeying'} archetype"
         if character_visual:
             _protag_desc += f" — {character_visual[:200]}"
-        _g_lock = _protagonist_gender_lock(character_visual, archetype_hint)
+        _ai_dep = False
+        if user_id and db_pool:
+            try:
+                from app.services.ai_dependent import user_is_ai_dependent
+                _ai_dep = await user_is_ai_dependent(db_pool, user_id)
+            except Exception:
+                _ai_dep = False
+        _g_lock = _protagonist_gender_lock(
+            character_visual, archetype_hint, ai_dependent=_ai_dep,
+        )
         _g_line = (
             f" SEX/GENDER LOCK (mandatory in image_prompt): {_g_lock}."
             if _g_lock
@@ -1527,10 +1545,17 @@ async def generate_journey_panel(user_id: str, db_pool, *, replace_today: bool =
     image_prompt += ", no text, no words, no lettering, no calligraphy, no writing on image"
     image_prompt += f", {character[1]}"
     # QUANTUM-CRYSTAL-ARCH: lock sex from forge visual (prevent female-hero drift)
+    _ai_dep = False
+    try:
+        from app.services.ai_dependent import user_is_ai_dependent
+        _ai_dep = await user_is_ai_dependent(db_pool, user_id)
+    except Exception:
+        _ai_dep = False
     image_prompt = apply_protagonist_gender_lock(
         image_prompt,
         arch_ident.get("character_visual", ""),
         arch_hint,
+        ai_dependent=_ai_dep,
     )
 
     # Symbol safety (Layer D4): final sanitization pass before the prompt ever

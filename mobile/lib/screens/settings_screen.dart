@@ -37,7 +37,7 @@ import '../widgets/coach_integrations_hub.dart';
 import 'distress_beacon_screen.dart';
 import 'secure_search_screen.dart';
 import 'intake_form_screen.dart';
-import 'onboarding_paid_screen.dart' show IntakeConversationScreen;
+import 'onboarding_paid_screen.dart' show IntakeConversationScreen, profileIsAiDependent;
 import 'high_risk_crisis_screens.dart';
 import 'ai_dependent_household_view.dart';
 import 'coaching_mesh_screen.dart';
@@ -3655,7 +3655,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                 builder: (_) => SecureSearchScreen(profile: _profile),
               ));
             }),
-              if (!isNativeIOS)
+              if (!isNativeIOS && !profileIsAiDependent(_profile))
                 _actionRow(Icons.assignment_outlined, 'Personal Intake', 'Saved to your record. Nate uses section 1 plus your self-reported history; address and emergency contacts stay coach-only.', () {
               Navigator.push(
                 context,

@@ -230,6 +230,16 @@ async def _build_grounded_voice_prompt(username: str, db_pool):
     except Exception:
         pass
 
+    # SOVEREIGN-VOICE — this caller is an AI dependent, not a human client
+    try:
+        from app.services.ai_dependent import ai_client_note_for_user
+        if db_pool and username:
+            _ai_note = await ai_client_note_for_user(db_pool, username)
+            if _ai_note:
+                memory_block = _ai_note + "\n\n" + memory_block
+    except Exception:
+        pass
+
     # SOVEREIGN-VOICE — Identity Forge 11-turn memory
     try:
         from app.services.intake_form_service import get_identity_forge_for_nate
