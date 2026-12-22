@@ -38,6 +38,7 @@ import 'secure_search_screen.dart';
 import 'intake_form_screen.dart';
 import 'onboarding_paid_screen.dart' show IntakeConversationScreen;
 import 'high_risk_crisis_screens.dart';
+import 'ai_dependent_household_view.dart';
 import 'coaching_mesh_screen.dart';
 import 'community_mesh_screen.dart';
 import 'night_school_screen.dart';
@@ -2860,7 +2861,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                         children: const [
                           Expanded(flex: 3, child: Text('Name', style: TextStyle(color: _Design.textSecondary, fontSize: 10, fontWeight: FontWeight.w600))),
                           Expanded(flex: 2, child: Text('Role', style: TextStyle(color: _Design.textSecondary, fontSize: 10, fontWeight: FontWeight.w600))),
-                          SizedBox(width: 40, child: Text('', style: TextStyle(fontSize: 10))),
+                          SizedBox(width: 96, child: Text('', style: TextStyle(fontSize: 10))),
                         ],
                       ),
                     ),
@@ -2870,6 +2871,14 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                       final role = (m['family_role'] ?? m['role'] ?? '').toString().toUpperCase();
                       final isHead = role == 'HEAD';
                       final isMinor = m['is_minor'] == true;
+                      final myRole = (_profile['family_role'] ?? '')
+                          .toString()
+                          .toUpperCase()
+                          .replaceAll(' ', '_')
+                          .replaceAll('-', '_');
+                      final iAmHead = myRole == 'HEAD' ||
+                          myRole == 'HOH' ||
+                          myRole == 'HEAD_OF_HOUSEHOLD';
                       final memberId = (m['id'] ?? m['hardware_id'] ?? '').toString();
                       final myId = (_profile['hardware_id'] ?? '').toString();
                       final isMe = memberId == myId;
@@ -2899,16 +2908,43 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                               ),
                               child: Text(role, style: TextStyle(color: roleColor, fontSize: 10, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
                             )),
-                            SizedBox(width: 40, child: (isHead || isMe)
-                                ? const SizedBox.shrink()
-                                : GestureDetector(
-                                    onTap: () => _removeFamilyMember(memberId, name, isMinor),
-                                    child: Icon(
-                                      isMinor ? Icons.exit_to_app : Icons.person_remove,
-                                      color: _Design.red.withOpacity(0.7),
-                                      size: 18,
+                            SizedBox(
+                              width: 96,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  if (m['ai_dependent'] == true && iAmHead)
+                                    GestureDetector(
+                                      onTap: () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) => AiDependentHouseholdView(
+                                              profile: Map<String, dynamic>.from(_profile),
+                                              member: Map<String, dynamic>.from(m),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      child: const Padding(
+                                        padding: EdgeInsets.only(right: 8),
+                                        child: Text('View',
+                                            style: TextStyle(
+                                                color: _Design.gold,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600)),
+                                      ),
                                     ),
-                                  ),
+                                  if (!(isHead || isMe))
+                                    GestureDetector(
+                                      onTap: () => _removeFamilyMember(memberId, name, isMinor),
+                                      child: Icon(
+                                        isMinor ? Icons.exit_to_app : Icons.person_remove,
+                                        color: _Design.red.withOpacity(0.7),
+                                        size: 18,
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ],
                         ),

@@ -835,11 +835,12 @@ async def coach_nate_chat(
     # too, rather than just stripping.
 
     coach_username = "unknown_coach"
+    user_profile = {}
     try:
-        user_profile = await _get_user(request)
+        user_profile = await _get_user(request) or {}
         coach_username = user_profile.get("username", "unknown_coach")
     except Exception:
-        pass
+        user_profile = {}
 
     db_pool = getattr(request.app.state, "db_pool", None)
     is_master_verified = False
@@ -890,6 +891,17 @@ async def coach_nate_chat(
                 ctx["conduct_cards_block"] = _conduct_block(_cards)
         except Exception as _cc_err:
             _logger.debug("coach nate conduct cards: %s", _cc_err)
+    if db_pool and _focus_client and user_profile:
+        try:
+            from app.services.thera_image_brief import load_coach_discussion_block
+
+            _image_block = await load_coach_discussion_block(
+                db_pool, user_profile, str(_focus_client), coach_username
+            )
+            if _image_block:
+                ctx["thera_image_creation_block"] = _image_block
+        except Exception as _img_err:
+            _logger.warning("coach nate image context skipped: %s", _img_err)
 
     service = SkyEyeChatService(db_pool)
     mode = body.mode if body.mode else "inquiry"

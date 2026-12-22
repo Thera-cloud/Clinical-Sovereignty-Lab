@@ -6952,6 +6952,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
   final GlobalKey _briefKeyClinical = GlobalKey();
   final GlobalKey _briefKeyMemory = GlobalKey();
   final GlobalKey _briefKeyTalk = GlobalKey();
+  final GlobalKey _briefKeyImages = GlobalKey();
   /// Rebuilds an already-open View Brief sheet when thrive/brief data arrives.
   final ValueNotifier<int> _briefSheetTick = ValueNotifier(0);
   bool _briefSheetOpen = false;
@@ -12890,6 +12891,142 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     });
   }
 
+  List<Map<String, dynamic>> _briefImageRows(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
+  void _discussTheraImage({
+    required String prompt,
+    String clientName = '',
+  }) {
+    final id = _focusedClientId.trim().isNotEmpty
+        ? _focusedClientId.trim()
+        : _briefSessionRateClientId.trim();
+    if (id.isNotEmpty) _setFocusedClient(id);
+    if (clientName.trim().isNotEmpty) {
+      setState(() => _insightsSubjectName = clientName.trim());
+    }
+    if (_briefSheetOpen && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    if (_tabController.index != 2) {
+      _tabController.animateTo(2);
+    }
+    _sendInsightsChat(prompt);
+  }
+
+  Widget _briefImageCard(Map<String, dynamic> image, String clientName) {
+    final url = (image['r2_url'] ?? '').toString().trim();
+    final note = (image['creation_note'] ?? '').toString().trim();
+    final when = (image['generated_at'] ?? '').toString();
+    final rebuilt = image['creation_note_source'] == 'reconstructed';
+    final stamp = when.length >= 16 ? when.substring(0, 16).replaceAll('T', ' ') : when;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (stamp.isNotEmpty)
+            Text(stamp,
+                style: const TextStyle(color: Color(0xFF8B7355), fontSize: 11)),
+          const SizedBox(height: 6),
+          if (url.isNotEmpty)
+            TheraPanelImage(url: url, height: 200)
+          else
+            const Text('The image file is not stored. The creation note is.',
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
+          if (rebuilt) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Rebuilt from the landscape, figure, and themes saved when this image was made.',
+              style: TextStyle(color: Colors.white38, fontSize: 11, height: 1.3),
+            ),
+          ],
+          if (note.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(note,
+                style: const TextStyle(
+                    color: Colors.white70, fontSize: 13, height: 1.35)),
+          ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => _discussTheraImage(
+                clientName: clientName,
+                prompt: note.isEmpty
+                    ? 'How was this Theraworld image created?'
+                    : 'How was this Theraworld image created?\nCreation note: $note',
+              ),
+              child: const Text('Discuss with Little Nate'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBriefTheraImages(Map<String, dynamic> brief, String clientName) {
+    final pack = brief['thera_images'];
+    final recent =
+        pack is Map ? _briefImageRows(pack['most_recent']) : <Map<String, dynamic>>[];
+    final week =
+        pack is Map ? _briefImageRows(pack['this_week']) : <Map<String, dynamic>>[];
+    return _briefSectionCard(
+      key: _briefKeyImages,
+      title: 'THERAWORLD IMAGES',
+      accent: const Color(0xFF4ECDC4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'The creation note is written when the image is made. It names the conversation themes, the landscape, and the archetype.',
+            style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.35),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => _discussTheraImage(
+                clientName: clientName,
+                prompt:
+                    "Discuss this client's recent Little Nate conversations, and how the Theraworld images were created.",
+              ),
+              child: const Text('Discuss these conversations'),
+            ),
+          ),
+          const Text('MOST RECENT',
+              style: TextStyle(
+                  color: Color(0xFF4ECDC4),
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.1)),
+          const SizedBox(height: 8),
+          if (recent.isEmpty)
+            const Text('No Theraworld images yet.',
+                style: TextStyle(color: Colors.white54, fontSize: 13))
+          else
+            ...recent.map((image) => _briefImageCard(image, clientName)),
+          const SizedBox(height: 6),
+          const Text('THIS WEEK',
+              style: TextStyle(
+                  color: Color(0xFFC9A962),
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.1)),
+          const SizedBox(height: 8),
+          if (week.isEmpty)
+            const Text('No images yet this week.',
+                style: TextStyle(color: Colors.white54, fontSize: 13))
+          else
+            ...week.map((image) => _briefImageCard(image, clientName)),
+        ],
+      ),
+    );
+  }
+
   Widget _buildClientBriefContent(ScrollController scrollController) {
     final brief = _selectedClientBrief!;
     final client = brief['client'] is Map
@@ -13059,6 +13196,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
               if (!isNativeIOS) _briefJumpChip('Metrics', _briefKeyMetrics),
               if (showClinical) _briefJumpChip('Clinical', _briefKeyClinical),
               if (showMemory) _briefJumpChip('Memory', _briefKeyMemory),
+              _briefJumpChip('Images', _briefKeyImages),
               _briefJumpChip('Talk', _briefKeyTalk),
             ],
           ),
@@ -13621,6 +13759,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
                 ],
               ),
             ),
+          _buildBriefTheraImages(brief, displayName),
           _briefSectionCard(
             key: _briefKeyTalk,
             title: 'RECENT CONVERSATIONS',

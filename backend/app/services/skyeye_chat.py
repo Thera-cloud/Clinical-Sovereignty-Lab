@@ -1538,6 +1538,17 @@ RULES:
         if isinstance(conduct_block, str) and conduct_block.strip():
             context_blocks.append(conduct_block.strip()[:2000])
 
+        image_block = str(ctx.get("thera_image_creation_block") or "").strip()
+        if not image_block and isinstance(briefing, dict) and briefing.get("thera_images"):
+            try:
+                from app.services.thera_image_brief import format_images_from_brief
+
+                image_block = format_images_from_brief(briefing)
+            except Exception as image_exc:
+                logger.warning("coach chat image brief skipped: %s", image_exc)
+        if image_block:
+            context_blocks.append(image_block[:8000])
+
         # Assemble full conversation text
         context_injection = "\n\n".join(context_blocks) if context_blocks else ""
         conversation_text = "\n".join(history_lines)
