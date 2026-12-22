@@ -7309,7 +7309,7 @@ class NightSchool:
             if not lid or lid in merged_learning_ids:
                 continue
             max_entry_id += 1
-            raw_content = (l.get("content") or "")[:2000]
+            raw_content = (l.get("content") or "")[:6000]  # QUANTUM-CRYSTAL-ARCH
             src = str(l.get("source", "night_school"))[:200]
             cat = (l.get("category", "general") or "general")[:128]
             conf = float(l.get("effectiveness_score", 0.5) or 0.5)
@@ -7336,7 +7336,7 @@ class NightSchool:
             cat = l.get("category", "general")
             if cat not in categories:
                 categories[cat] = []
-            categories[cat].append((l.get("content") or "")[:200])
+            categories[cat].append((l.get("content") or "")[:6000])  # QUANTUM-CRYSTAL-ARCH
 
         synthesis_parts = []
         for cat, contents in categories.items():
