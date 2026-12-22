@@ -57,6 +57,14 @@ class NightSchoolHandler:
             print("[!] NightSchoolHandler: Director unavailable - Dojo disabled")
         self.active_dojo_sessions: Dict[str, Any] = {}  # websocket -> DojoSession
     
+    async def _require_coachn(self, websocket, profile: Dict) -> bool:
+        from app.services.lesson_approval import verify_coachn
+        
+        if await verify_coachn(getattr(self.director, "db_pool", None), profile):
+            return True
+        await self._send_error(websocket, "Only CoachN can approve a lesson for sharing.")
+        return False
+    
     # -------------------------------------------------------------------------
     # WISDOM HANDLERS
     # -------------------------------------------------------------------------
@@ -81,6 +89,9 @@ class NightSchoolHandler:
             await self._send_error(websocket, "Admin access required")
             return
         
+        if data.get('auto_approve') and not await self._require_coachn(websocket, profile):
+            return
+        
         try:
             entry = self.director.add_wisdom_entry(
                 content=data.get('content', ''),
@@ -100,9 +111,8 @@ class NightSchoolHandler:
             await self._send_error(websocket, f"Error adding wisdom: {e}")
     
     async def handle_approve_wisdom(self, websocket, data: Dict, profile: Dict):
-        """Approve a pending wisdom entry"""
-        if profile.get('role') != 'ADMIN':
-            await self._send_error(websocket, "Admin access required")
+        """Approve a pending wisdom entry (CoachN only)"""
+        if not await self._require_coachn(websocket, profile):
             return
         
         entry_id = data.get('entry_id')
@@ -161,9 +171,8 @@ class NightSchoolHandler:
         }))
     
     async def handle_revert_version(self, websocket, data: Dict, profile: Dict):
-        """Revert to a previous version"""
-        if profile.get('role') != 'ADMIN':
-            await self._send_error(websocket, "Admin access required")
+        """Revert to a previous version. Restores approvals, so CoachN only."""
+        if not await self._require_coachn(websocket, profile):
             return
         
         version_id = data.get('version_id')
@@ -229,21 +238,22 @@ class NightSchoolHandler:
         }))
     
     async def handle_approve_note(self, websocket, data: Dict, profile: Dict):
-        """Approve a coach note"""
-        if profile.get('role') != 'ADMIN':
-            await self._send_error(websocket, "Admin access required")
+        """Approve a coach note for sharing (CoachN only)"""
+        if not await self._require_coachn(websocket, profile):
             return
         
-        note_id = data.get('note_id')
-        use_redacted = data.get('use_redacted', True)
-        category = WisdomCategory(data.get('category', 'general'))
+        from app.services.lesson_approval import approve_note_as_lesson
         
-        success, entry = self.director.approve_note(
-            note_id=note_id,
-            approved_by=profile.get('username', 'admin'),
-            use_redacted=use_redacted,
-            category=category
-        )
+        note_id = data.get('note_id')
+        try:
+            result = await approve_note_as_lesson(
+                self.director, self.director.db_pool, profile, note_id, data.get('text'),
+                WisdomCategory(data.get('category', 'general')),
+            )
+        except (PermissionError, ValueError, RuntimeError) as e:
+            await self._send_error(websocket, str(e))
+            return
+        success, entry = result["approved"], result.get("entry")
 
         if (
             success
@@ -267,33 +277,6 @@ class NightSchoolHandler:
                                 observation_type="approved_note",
                             )
                         )
-
-                        async def _wisdom_coach_extract():
-                            try:
-                                from app.services.wisdom_lifecycle_manager import WisdomLifecycleManager
-
-                                m = WisdomLifecycleManager(self.director.db_pool, None)
-                                uid = None
-                                async with self.director.db_pool.acquire() as conn:
-                                    uid = await conn.fetchval(
-                                        """
-                                        SELECT id::text FROM users
-                                        WHERE hardware_id = $1 OR username = $1
-                                        LIMIT 1
-                                        """,
-                                        n.client_id,
-                                    )
-                                await m.extract_wisdom(
-                                    "coaching",
-                                    ct,
-                                    user_id=uid,
-                                    domain="clinical",
-                                    confidence=0.85,
-                                )
-                            except Exception as _we:
-                                print(f">>> [NIGHT SCHOOL] wisdom extract after approve (non-fatal): {_we}")
-
-                        asyncio.create_task(_wisdom_coach_extract())
             except Exception as _cry_err:
                 print(f">>> [NIGHT SCHOOL] coach crystal after approve (non-fatal): {_cry_err}")
         
@@ -301,6 +284,7 @@ class NightSchoolHandler:
             "type": "night_school_note_approved",
             "note_id": note_id,
             "success": success,
+            "text": result["text"],
             "wisdom_entry": entry.to_dict() if entry else None
         }))
     

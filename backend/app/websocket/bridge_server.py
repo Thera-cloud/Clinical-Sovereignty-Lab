@@ -2999,7 +2999,7 @@ def compact_coach_learning_queue(queue: Any) -> List[dict]:
         if created and created.tzinfo is None:
             created = created.replace(tzinfo=datetime.timezone.utc)
 
-        if st == "PENDING":
+        if st in ("PENDING", "COACHN_REVIEW"):
             pending.append(raw)
         else:
             if created and created < cutoff:
@@ -7230,6 +7230,7 @@ class NightSchool:
             "timestamp": str(datetime.datetime.now()),
             "times_applied": 0,
             "effectiveness_score": 0.5,
+            "needs_coachn_review": True,  # QUANTUM-CRYSTAL-ARCH: see lesson_approval.py
             "deprecated": False
         }
 
@@ -7242,7 +7243,8 @@ class NightSchool:
         if not isinstance(learnings, list) or not learnings:
             return
 
-        active_learnings = [l for l in learnings if not l.get("deprecated", False)]
+        from app.services.lesson_approval import filter_shareable  # QUANTUM-CRYSTAL-ARCH
+        active_learnings = filter_shareable([l for l in learnings if not l.get("deprecated", False)])
         recent = active_learnings[-50:]
 
         # Load existing wisdom from disk (same paths as editor CRUD) — never replace whole file blindly.
@@ -22896,7 +22898,7 @@ If 'challenge', respectfully push the coach's thinking."""
                                         await _wconn.execute("""
                                             INSERT INTO wisdom_extractions
                                             (user_id, insight_type, content, effectiveness_score, source, approved)
-                                            VALUES ($1, $2, $3, 0.6, 'session', true)
+                                            VALUES ($1, $2, $3, 0.6, 'live_session', false)
                                         """, _user_uuid, _itype, _icontent)
                         except Exception as _we_err:
                             print(f">>> [LIVE SESSION] wisdom_extractions write failed: {_we_err}")
@@ -23187,11 +23189,14 @@ If 'challenge', respectfully push the coach's thinking."""
                     ok = await _wlm.absorb_wisdom(
                         eid,
                         absorbed_by=current_profile.get("username", "admin"),
+                        approver=current_profile,  # QUANTUM-CRYSTAL-ARCH: only CoachN can approve
+                        approved_text=d.get("text"),
                     )
                     await websocket.send(json.dumps({
                         "type": "admin_wisdom_absorbed",
                         "extraction_id": eid,
                         "success": ok,
+                        "message": "" if ok else "Not shared. Only CoachN can approve, in Night School, Lessons.",
                     }))
                 else:
                     eid = (d.get("extraction_id") or d.get("id") or "").strip()
@@ -26798,6 +26803,11 @@ Coach Reflection on Session {session_id}:
                     await websocket.send(json.dumps({"type": "error", "message": "wisdom.entries must be a list"}))
                     continue
                 wpath = night_school.wisdom_file
+                from app.services.lesson_approval import keep_approved_lines  # QUANTUM-CRYSTAL-ARCH
+                _old_shared = (load_json_file(wpath, {}) or {}).get("accumulated_learnings")
+                if not keep_approved_lines(_old_shared, full.get("accumulated_learnings")):
+                    await websocket.send(json.dumps({"type": "error", "message": "New shared lessons need CoachN's approval. You can remove lines here, not add or reword them."}))
+                    continue
                 if not save_json_file(wpath, full):
                     await websocket.send(json.dumps({"type": "error", "message": "Failed to save wisdom"}))
                     continue
@@ -33970,7 +33980,10 @@ async def main():
         print(f"[!] Voice avatar relay failed: {_var_err}")
 
     # Run Night School on startup (async background task)
-    asyncio.create_task(night_school.start_session())
+    # QUANTUM-CRYSTAL-ARCH: also sends lessons to CoachN and loads the approved ones
+    from app.services.lesson_approval import run_bridge_lesson_sync
+    asyncio.create_task(run_bridge_lesson_sync(
+        db_pool, night_school, COACH_LEARNING_QUEUE_FILE, save_json_file, first=night_school.start_session))
 
     # Start periodic stale WebSocket connection cleanup
     asyncio.create_task(_ws_stale_cleanup_loop())
