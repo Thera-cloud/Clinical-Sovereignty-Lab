@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
+import 'onboarding_paid_screen.dart' show profileIsAiDependent;
 
 class IntakeFormScreen extends StatefulWidget {
   final Map<String, dynamic> profile;
@@ -51,6 +52,7 @@ class _IntakeFormScreenState extends State<IntakeFormScreen> {
   Map<String, dynamic>? _intake;
   bool _loading = true;
   bool _saving = false;
+  bool _exempt = false;
   String _error = '';
 
   String get _token => (widget.profile['token'] ?? '').toString();
@@ -58,7 +60,8 @@ class _IntakeFormScreenState extends State<IntakeFormScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _exempt = profileIsAiDependent(widget.profile);
+    if (!_exempt) _load();
   }
 
   Future<void> _load() async {
@@ -78,8 +81,10 @@ class _IntakeFormScreenState extends State<IntakeFormScreen> {
         });
         return;
       }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
       setState(() {
-        _intake = jsonDecode(resp.body) as Map<String, dynamic>;
+        _intake = data;
+        _exempt = data['exempt'] == true;
         _loading = false;
       });
     } catch (e) {
@@ -240,7 +245,18 @@ class _IntakeFormScreenState extends State<IntakeFormScreen> {
         title: const Text('Personal Intake'),
         backgroundColor: const Color(0xFF050505),
       ),
-      body: _loading
+      body: _exempt
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'You are here as an AI. The clinical intake form does not apply.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 16),
+                ),
+              ),
+            )
+          : _loading
           ? const Center(child: CircularProgressIndicator())
           : _error.isNotEmpty
               ? Center(

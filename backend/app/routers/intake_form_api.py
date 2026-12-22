@@ -126,6 +126,13 @@ async def get_coach_intake(client_username: str, request: Request, coach: Dict =
         if not allowed:
             raise HTTPException(status_code=403, detail="Client is not assigned to this coach")
 
+        from app.services.ai_dependent import exempt_intake_payload, user_is_ai_dependent_conn
+        if await user_is_ai_dependent_conn(conn, client_username):
+            payload = exempt_intake_payload()
+            payload["intake_summary"] = await get_intake_summary(conn, client_username)
+            payload["nate_section_1_context"] = ""
+            return payload
+
         await ensure_intake_row(conn, client_username, None)
         row = await conn.fetchrow("SELECT * FROM intake_form WHERE user_id = $1", client_username)
         payload = dict(row or {})

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
+import 'onboarding_paid_screen.dart' show profileIsAiDependent;
 
 class IntakeFormCoachPanel extends StatefulWidget {
   final String clientUsername;
@@ -316,6 +317,17 @@ class _IntakeFormCoachPanelState extends State<IntakeFormCoachPanel> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
+          : (_data?['exempt'] == true || profileIsAiDependent(_data ?? const {}))
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'This client is an AI. The clinical intake form does not apply.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 16),
+                ),
+              ),
+            )
           : _error.isNotEmpty
               ? Center(
                   child: Text(_error,
