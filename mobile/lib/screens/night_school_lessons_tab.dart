@@ -2,6 +2,7 @@
 // client before it can be used with any other client. The server checks the
 // account on every call; this screen only presents the queue.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -61,6 +62,9 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
   bool _loading = false;
   bool _sharingEnabled = true;
   String? _error;
+  String? _banner;
+  bool _bannerFailed = false;
+  Timer? _bannerTimer;
 
   @override
   bool get wantKeepAlive => true;
@@ -73,6 +77,7 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
 
   @override
   void dispose() {
+    _bannerTimer?.cancel();
     _clearTexts();
     super.dispose();
   }
@@ -141,10 +146,45 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
 
   void _say(String message, {bool failed = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(message, style: TextStyle(color: failed ? Colors.white : Colors.black)),
-      backgroundColor: failed ? _Design.red : _Design.cyan,
-    ));
+    // One approval must show this once. ScaffoldMessenger queues SnackBars on
+    // the shared Coach Command messenger, so the same line kept filling the
+    // bottom of the screen. Keep the confirmation on this tab and replace it.
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    _bannerTimer?.cancel();
+    setState(() {
+      _banner = message;
+      _bannerFailed = failed;
+    });
+    _bannerTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      setState(() => _banner = null);
+    });
+  }
+
+  Widget _withBanner(Widget child) {
+    if (_banner == null) return child;
+    return Column(children: [
+      Expanded(child: child),
+      Material(
+        color: _bannerFailed ? _Design.red : _Design.cyan,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _banner!,
+                style: TextStyle(
+                  color: _bannerFailed ? Colors.white : Colors.black,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ]);
   }
 
   void _remove(String id) {
@@ -203,17 +243,17 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
   Widget build(BuildContext context) {
     super.build(context);
     if (_loading) {
-      return const Center(
+      return _withBanner(const Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           CircularProgressIndicator(color: _Design.gold),
           SizedBox(height: 16),
           Text('Little Nate is preparing the lessons...',
               style: TextStyle(color: _Design.textSecondary)),
         ]),
-      );
+      ));
     }
     if (_error != null) {
-      return Center(
+      return _withBanner(Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -230,9 +270,9 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
             ),
           ]),
         ),
-      );
+      ));
     }
-    return Center(
+    return _withBanner(Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 860),
         child: ListView(
@@ -254,7 +294,7 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget _buildHeader() {
