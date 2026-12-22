@@ -63,6 +63,7 @@ import 'services/tombstone_sync.dart';
 import 'services/vault_entitlement.dart';
 import 'widgets/vault_attachment_button.dart';
 import 'widgets/thera_panel_image.dart';
+import 'widgets/ai_dependent_fact_recap.dart';
 import 'widgets/thera_go_deeper_ask.dart';
 import 'widgets/thera_panel_legend.dart';
 import 'widgets/thera_region_choice.dart';
@@ -1675,6 +1676,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   Map<String, dynamic>? _recapData;
   bool _recapDismissed = false;
   Timer? _recapTimer;
+  Map<String, dynamic>? _aiDependentFacts;
   // ── LN entry greeting: one blended open (welcome + check-in + one step) ──
   bool _entryGreetingRequested = false;
   bool _entryGreetingShown = false;
@@ -3182,7 +3184,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       if (resp.statusCode == 200 && mounted) {
         final data = jsonDecode(resp.body);
         if (data is Map) {
-          setState(() => _recapData = Map<String, dynamic>.from(data));
+          final facts = data['ai_dependent_facts'];
+          setState(() {
+            _recapData = Map<String, dynamic>.from(data);
+            _aiDependentFacts =
+                facts is Map ? Map<String, dynamic>.from(facts) : null;
+          });
         }
       }
     } catch (_) {}
@@ -3198,10 +3205,22 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       );
       if (resp.statusCode == 200 && mounted) {
         final data = jsonDecode(resp.body);
-        if (data['journey'] != null ||
-            (data['active_quests'] as List?)?.isNotEmpty == true ||
-            data['last_panel_id'] != null) {
-          setState(() => _recapData = data);
+        final facts = data is Map ? data['ai_dependent_facts'] : null;
+        final showWelcome = data is Map &&
+            (data['journey'] != null ||
+                (data['active_quests'] as List?)?.isNotEmpty == true ||
+                data['last_panel_id'] != null);
+        if (facts is Map || showWelcome) {
+          setState(() {
+            if (facts is Map) {
+              _aiDependentFacts = Map<String, dynamic>.from(facts);
+            }
+            if (showWelcome) {
+              _recapData = Map<String, dynamic>.from(data as Map);
+            }
+          });
+        }
+        if (showWelcome) {
           _recapTimer = Timer(const Duration(seconds: 30), () {
             if (mounted) setState(() => _recapDismissed = true);
           });
@@ -6203,6 +6222,8 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                 ]),
               ),
             ),
+          if (_aiDependentFacts != null)
+            AiDependentFactRecap(facts: _aiDependentFacts!),
           // Recap card — shown after login when journey data exists
           if (_recapData != null && !_recapDismissed && !_sseIntakePending)
             Container(
