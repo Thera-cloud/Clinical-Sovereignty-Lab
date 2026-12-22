@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -35,6 +36,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'shared_widgets.dart';
 import 'widgets/calendar_views.dart';
 import 'services/device_shield.dart';
+import 'services/html_signin_handoff.dart';
 import 'services/nevedal_flutter.dart';
 import 'config/app_config.dart';
 import 'utils/session_calendar_links.dart';
@@ -180,6 +182,10 @@ String get defaultApiBaseUrl {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Web semantics stay on so a browser can use chat, intake, and images.
+  if (kIsWeb) {
+    SemanticsBinding.instance.ensureSemantics();
+  }
 
   // Prevent websocket connection failures from surfacing as uncaught
   // "RethrownDartError" in Flutter web debug runtime.
@@ -6855,6 +6861,15 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
     _connectToBridge();
     _checkBiometricLogin();
     _checkWidgetLaunch();
+    if (kIsWeb) {
+      final handoff = takeHtmlSignInHandoff();
+      if (handoff != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _applyHtmlSignIn(handoff);
+        });
+      }
+    }
     if (widget.registrationSuccess) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -6865,6 +6880,29 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
         ));
       });
     }
+  }
+
+  void _applyHtmlSignIn(Map<String, dynamic> handoff) {
+    final username = (handoff['username'] ?? '').toString().trim();
+    final token = (handoff['token'] ?? '').toString();
+    final rawProfile = handoff['profile'];
+    if (username.isEmpty || token.isEmpty || rawProfile is! Map) return;
+    final profile = Map<String, dynamic>.from(rawProfile);
+    profile.remove('password');
+    profile.remove('credentials');
+    profile['token'] = token;
+    if ((profile['username'] ?? '').toString().isEmpty) {
+      profile['username'] = username;
+    }
+    _tempUser = username;
+    _tempPass = '';
+    _handlePacket(jsonEncode({
+      'type': 'login_success',
+      'token': token,
+      'profile': profile,
+      'consent_update_needed': handoff['consent_update_needed'] == true,
+      'coach_ethics_needed': handoff['coach_ethics_needed'] == true,
+    }));
   }
 
   Future<void> _checkWidgetLaunch() async {
@@ -7250,7 +7288,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
         // Only for CLIENT and COACH roles (never ADMIN).
         // Only ask if not already enabled AND not previously declined.
         // ---------------------------------------------------------------
-        if (role == 'CLIENT' || role == 'COACH') {
+        if ((role == 'CLIENT' || role == 'COACH') && _tempPass.isNotEmpty) {
           _checkBiometricOptIn(role);
         }
         
@@ -8208,7 +8246,16 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
 
                 _buildGateButton(
                   "I AM A CLIENT", "Coaching & Growth", Icons.spa, Colors.blueAccent,
-                  () => _showLoginDialog("CLIENT")
+                  () {
+                    if (kIsWeb) {
+                      launchUrl(
+                        Uri.parse('${Uri.base.origin}/signin.html'),
+                        webOnlyWindowName: '_self',
+                      );
+                      return;
+                    }
+                    _showLoginDialog("CLIENT");
+                  },
                 ),
                 const SizedBox(height: 20),
 
@@ -10737,7 +10784,7 @@ class _ReConsentScreenState extends State<ReConsentScreen> {
     bool loginDone = false;
     ws.stream.listen((message) {
       final data = jsonDecode(message);
-      if (data['type'] == 'login_success' && !loginDone) {
+      if ((data['type'] == 'login_success' || data['type'] == 'auth_success') && !loginDone) {
         loginDone = true;
         Future.delayed(const Duration(milliseconds: 300), () {
           ws.sink.add(jsonEncode({"type": "accept_consent_update"}));
@@ -10755,7 +10802,7 @@ class _ReConsentScreenState extends State<ReConsentScreen> {
           nextScreen = NeuralInterfaceV2(currentUserProfile: profileWithToken, username: widget.username, password: widget.password);
         }
         Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => nextScreen), (r) => false);
-      } else if (data['type'] == 'login_failed' || data['type'] == 'ai_link_lapsed') {
+      } else if (data['type'] == 'login_failed' || data['type'] == 'ai_link_lapsed' || data['type'] == 'auth_failed') {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(data['message']?.toString() ?? 'Login failed. Please try again.'),
@@ -10764,13 +10811,24 @@ class _ReConsentScreenState extends State<ReConsentScreen> {
         }
       }
     });
-    ws.sink.add(jsonEncode({
-      "type": "login_request",
-      "username": widget.username,
-      "password": widget.password,
-      "expected_role": role,
-      "client_context": kIsWeb ? '${role.toLowerCase()}_web' : '${role.toLowerCase()}_mobile',
-    }));
+    final token = widget.token ?? widget.profile?['token']?.toString() ?? '';
+    final hw = widget.profile?['hardware_id']?.toString() ?? '';
+    if (widget.password.isEmpty && token.isNotEmpty && hw.isNotEmpty) {
+      ws.sink.add(jsonEncode({
+        "type": "auth",
+        "token": token,
+        "hardware_id": hw,
+        "client_context": kIsWeb ? '${role.toLowerCase()}_web' : '${role.toLowerCase()}_mobile',
+      }));
+    } else {
+      ws.sink.add(jsonEncode({
+        "type": "login_request",
+        "username": widget.username,
+        "password": widget.password,
+        "expected_role": role,
+        "client_context": kIsWeb ? '${role.toLowerCase()}_web' : '${role.toLowerCase()}_mobile',
+      }));
+    }
   }
 
   

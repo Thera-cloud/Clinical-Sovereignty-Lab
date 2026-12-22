@@ -6,6 +6,7 @@ class TheraPanelImage extends StatelessWidget {
   final double height;
   final BorderRadius borderRadius;
   final bool showZoomHint;
+  final String semanticLabel;
   final VoidCallback? onZoomOpened;
   final VoidCallback? onZoomClosed;
 
@@ -15,6 +16,7 @@ class TheraPanelImage extends StatelessWidget {
     this.height = 300,
     this.borderRadius = const BorderRadius.all(Radius.circular(12)),
     this.showZoomHint = true,
+    this.semanticLabel = 'Theraworld image',
     this.onZoomOpened,
     this.onZoomClosed,
   });
@@ -39,7 +41,11 @@ class TheraPanelImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (url.isEmpty) return const SizedBox.shrink();
-    return SelectionContainer.disabled(
+    return Semantics(
+      label: semanticLabel,
+      button: true,
+      image: true,
+      child: SelectionContainer.disabled(
       child: GestureDetector(
         onTap: () async {
           onZoomOpened?.call();
@@ -93,6 +99,7 @@ class TheraPanelImage extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 }
@@ -109,7 +116,10 @@ class TheraPanelZoomPage extends StatelessWidget {
         child: Stack(
           children: [
             Center(
-              child: InteractiveViewer(
+              child: Semantics(
+                label: 'Theraworld image, zoomed',
+                image: true,
+                child: InteractiveViewer(
                 minScale: 0.8,
                 maxScale: 5,
                 panEnabled: true,
@@ -124,13 +134,14 @@ class TheraPanelZoomPage extends StatelessWidget {
                       size: 64),
                 ),
               ),
+              ),
             ),
             SafeArea(
               child: Align(
                 alignment: Alignment.topRight,
                 child: IconButton(
                   icon: const Icon(Icons.close, color: Colors.white, size: 28),
-                  tooltip: 'Close',
+                  tooltip: 'Close Theraworld image',
                   onPressed: () => Navigator.pop(context),
                 ),
               ),

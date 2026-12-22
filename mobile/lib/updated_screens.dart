@@ -1983,13 +1983,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
           _scheduleReconnect();
         });
         if (kDebugMode) print(">>> NEURAL INTERFACE: Sending Login...");
-        _socket!.sink.add(jsonEncode({
-          "type": "login_request",
-          "username": widget.username,
-          "password": widget.password,
-          "expected_role": "CLIENT",
-          "client_context": _clientContext,
-        }));
+        _sendClientSocketAuth();
       } catch (e) {
         _debugLog("Connection error: $e");
         _scheduleReconnect();
@@ -2019,12 +2013,42 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     });
   }
 
+  void _sendClientSocketAuth() {
+    final pass = (widget.password ?? '').trim();
+    final profile = widget.currentUserProfile ?? {};
+    final token = (profile['token'] ?? '').toString();
+    final hw = (profile['hardware_id'] ?? '').toString();
+    if (pass.isEmpty && token.isNotEmpty && hw.isNotEmpty) {
+      _socket?.sink.add(jsonEncode({
+        "type": "auth",
+        "token": token,
+        "hardware_id": hw,
+        "client_context": _clientContext,
+      }));
+      return;
+    }
+    if (pass.isEmpty) {
+      if (mounted) {
+        setState(() => _connectionStatus =
+            "Sign-in session missing. Open the sign-in page again.");
+      }
+      return;
+    }
+    _socket?.sink.add(jsonEncode({
+      "type": "login_request",
+      "username": widget.username,
+      "password": widget.password,
+      "expected_role": "CLIENT",
+      "client_context": _clientContext,
+    }));
+  }
+
   void _handleSocketMessage(dynamic message) {
     try {
       final data = jsonDecode(message);
       if (kDebugMode) print(">>> CORTEX SAYS: $data");
 
-      if (data['type'] == 'login_success') {
+      if (data['type'] == 'login_success' || data['type'] == 'auth_success') {
         // Re-consent on reconnect (Lobby already gates primary login)
         if (data['consent_update_needed'] == true && mounted) {
           final user = widget.username ?? '';
@@ -2493,6 +2517,15 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       } else if (data['type'] == 'nevedal_state') {
         if (!isNativeIOS) {
           _nevedal.handleServerUpdate(data['data'] ?? data);
+        }
+      } else if (data['type'] == 'auth_failed') {
+        final msg = (data['message'] ?? 'Sign-in session expired').toString();
+        if (mounted) {
+          setState(() => _connectionStatus = msg);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(msg),
+            backgroundColor: Colors.red,
+          ));
         }
       } else if (data['type'] == 'login_failed' ||
           data['type'] == 'login_failure' ||
@@ -6605,35 +6638,44 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                     ],
                     const SizedBox(width: 10),
                     Expanded(
-                      child: TextField(
-                        controller: _chatController,
-                        style: const TextStyle(
-                            color: Colors.white, fontFamily: "Courier"),
-                        decoration: InputDecoration(
-                            hintText: _isListening
-                                ? "Listening..."
-                                : (_dictationArmed
-                                    ? "Listening (paused)..."
-                                    : (_chatDepthMode == 'extra'
-                                        ? "Ask Nate (Extra)..."
-                                        : "Ask Nate (Faster)...")),
-                            filled: true,
-                            fillColor: Colors.white10,
-                            border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(30))),
-                        readOnly: _isListening,
-                        keyboardType: TextInputType.multiline,
-                        minLines: 1,
-                        maxLines: 4,
-                        onSubmitted: (_) => _sendMessage(),
+                      child: Semantics(
+                        label: 'Message to Little Nate',
+                        textField: true,
+                        child: TextField(
+                          controller: _chatController,
+                          style: const TextStyle(
+                              color: Colors.white, fontFamily: "Courier"),
+                          decoration: InputDecoration(
+                              hintText: _isListening
+                                  ? "Listening..."
+                                  : (_dictationArmed
+                                      ? "Listening (paused)..."
+                                      : (_chatDepthMode == 'extra'
+                                          ? "Ask Nate (Extra)..."
+                                          : "Ask Nate (Faster)...")),
+                              filled: true,
+                              fillColor: Colors.white10,
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(30))),
+                          readOnly: _isListening,
+                          keyboardType: TextInputType.multiline,
+                          minLines: 1,
+                          maxLines: 4,
+                          onSubmitted: (_) => _sendMessage(),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
-                    FloatingActionButton(
-                        mini: true,
-                        backgroundColor: Colors.cyan,
-                        onPressed: _sendMessage,
-                        child: const Icon(Icons.send, color: Colors.black))
+                    Semantics(
+                      label: 'Send message',
+                      button: true,
+                      child: FloatingActionButton(
+                          mini: true,
+                          tooltip: 'Send message',
+                          backgroundColor: Colors.cyan,
+                          onPressed: _sendMessage,
+                          child: const Icon(Icons.send, color: Colors.black)),
+                    )
                   ],
                 ),
               ],
@@ -6745,7 +6787,10 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                       if (pid.isNotEmpty)
                         Align(
                           alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
+                          child: Semantics(
+                            label: 'Theraworld legend',
+                            button: true,
+                            child: TextButton.icon(
                             onPressed: () => _showTheraWorldLegend(
                               pid,
                               onGoDeeper: () => _sendTheraWorldAsk(
@@ -6764,6 +6809,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                               ),
                             ),
                           ),
+                          ),
                         ),
                     ],
                     ),
@@ -6776,7 +6822,14 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
               final textColor = isYou
                   ? Colors.grey.shade400
                   : (isSystem ? Colors.yellow : Colors.white);
-              final textWidget = Text(
+              final speaker = isNate
+                  ? 'Little Nate message'
+                  : (isYou
+                      ? 'Your message'
+                      : (isSystem ? 'System message' : 'Chat message'));
+              final textWidget = Semantics(
+                label: speaker,
+                child: Text(
                 msg,
                 style: TextStyle(
                   fontFamily: "Courier",
@@ -6793,6 +6846,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                         offset: Offset(0, 0)),
                   ],
                 ),
+              ),
               );
               final bool hasQuestSuggestion = isNate &&
                   !_dismissedSuggestions.contains(i) &&
