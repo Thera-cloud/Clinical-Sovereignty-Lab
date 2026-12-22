@@ -1629,9 +1629,23 @@ async def generate_journey_panel(user_id: str, db_pool, *, replace_today: bool =
             current_biome_name,
             character[0],
         )
+    _creation_note = ""
+    try:
+        from app.services.thera_image_brief import compose_creation_note
+
+        _creation_note = compose_creation_note(
+            themes=profile.get("top_themes") or [],
+            domains=profile.get("top_domains") or [],
+            biome_name=current_biome_name,
+            biome_description=(biome or {}).get("description") or "",
+            archetype=arch_hint or "",
+            character=character[0] if character else "",
+        )
+    except Exception as note_exc:
+        logger.warning("TheraWorld: creation note compose failed: %s", note_exc)
     try:
         async with db_pool.acquire() as conn:
-            await conn.execute(
+            insert_status = await conn.execute(
                 "INSERT INTO sse_panel_log "
                 "(panel_id, user_id, panel_type, source_id, source_type, r2_url, prompt_used, "
                 "biome, character_manifest, narrative_text, panel_tone, crystal_domains_used) "
@@ -1643,13 +1657,24 @@ async def generate_journey_panel(user_id: str, db_pool, *, replace_today: bool =
                 json.dumps({
                     "domains": profile.get("top_domains", []),
                     "themes": profile.get("top_themes", []),
+                    "archetype": arch_hint or "",
+                    "creation_note": _creation_note,
                     # QUANTUM-CRYSTAL-ARCH — APHL provenance (empty unless a hypothesis figure appeared)
                     "hypothesis_npcs": [
                         {"name": n.get("name"), "hypothesis_id": n.get("hypothesis_id"),
                          "category": n.get("category"), "confidence": n.get("confidence")}
                         for n in (crystal_npcs or []) if n.get("provenance") == "inferred"],
                 }))
-            _panel_saved = True
+            _panel_saved = str(insert_status).rsplit(" ", 1)[-1] == "1"
+            if _panel_saved and _creation_note:
+                try:
+                    await conn.execute(
+                        "UPDATE sse_panel_log SET creation_note = $1 WHERE panel_id = $2::uuid",
+                        _creation_note,
+                        panel_id,
+                    )
+                except Exception as note_exc:
+                    logger.warning("TheraWorld: creation_note column skipped: %s", note_exc)
             await conn.execute(
                 "UPDATE sse_user_journeys SET last_panel_at = NOW(), "
                 "panels_generated = panels_generated + 1, dominant_character = $1, "

@@ -15,6 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.auth import get_current_user_id
 from app.services.api_server import get_current_user as _require_auth
+from app.services.thera_image_brief import (
+    HouseholdViewDenied,
+    load_household_ai_view,
+    profile_is_ai_dependent,
+)
 
 logger = logging.getLogger("client_data_api")
 
@@ -289,7 +294,7 @@ async def get_family_members(
 
                 family_id = str(target["family_id"])
                 members_rows = await conn.fetch(
-                    "SELECT hardware_id, role, profile_data FROM users "
+                    "SELECT hardware_id, username, role, profile_data FROM users "
                     "WHERE family_id = $1 AND deleted_at IS NULL AND role != 'ADMIN'",
                     target["family_id"],
                 )
@@ -303,6 +308,7 @@ async def get_family_members(
                             pd = {}
                     members.append({
                         "id": r["hardware_id"],
+                        "username": r["username"] or "",
                         "name": pd.get("name"),
                         "email": pd.get("email", ""),
                         "phone": pd.get("phone", ""),
@@ -311,6 +317,7 @@ async def get_family_members(
                         "tier": pd.get("tier"),
                         "is_minor": pd.get("is_minor", False),
                         "guardian_id": pd.get("guardian_id", ""),
+                        "ai_dependent": profile_is_ai_dependent(pd),
                     })
 
                 # Pending invites still come from JSON registry (no PG table for invites)
@@ -364,6 +371,7 @@ async def get_family_members(
         if p.get("family_id") == family_id and p.get("role") != "ADMIN":
             members.append({
                 "id": p.get("hardware_id"),
+                "username": p.get("username") or v.get("username") or "",
                 "name": p.get("name"),
                 "email": p.get("email", ""),
                 "phone": p.get("phone", ""),
@@ -372,6 +380,7 @@ async def get_family_members(
                 "tier": p.get("tier"),
                 "is_minor": p.get("is_minor", False),
                 "guardian_id": p.get("guardian_id", ""),
+                "ai_dependent": profile_is_ai_dependent(p),
             })
 
     pending_invites = []
@@ -391,6 +400,22 @@ async def get_family_members(
         "members": members,
         "pending_invites": pending_invites,
     }
+
+
+@router.get("/family/ai-dependent/{member_ref}/view")
+async def view_ai_dependent_household(
+    member_ref: str,
+    request: Request = None,
+    _user: dict = Depends(_require_auth),
+):
+    """Head of Household view of one AI dependent's Little Nate conversations and images."""
+    db_pool = getattr(request.app.state, "db_pool", None) if request else None
+    if not db_pool:
+        raise HTTPException(503, "Household view is unavailable.")
+    try:
+        return await load_household_ai_view(db_pool, _user or {}, member_ref)
+    except HouseholdViewDenied as exc:
+        raise HTTPException(exc.status, exc.detail)
 
 
 @router.get("/coach-info/{coach_id}")

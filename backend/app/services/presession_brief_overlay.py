@@ -574,6 +574,12 @@ async def overlay_presession_brief(
                     out["thera_world_scene"] = scene
             except Exception as e:
                 logger.debug("presession overlay: thera_world_scene: %s", e)
+            try:
+                from app.services.thera_image_brief import images_for_user_ids
+
+                out["thera_images"] = await images_for_user_ids(conn, user_ids)
+            except Exception as e:
+                logger.warning("presession overlay: thera images skipped: %s", e)
     except Exception as e:
         logger.warning("presession overlay: PG merge failed: %s", e)
 
