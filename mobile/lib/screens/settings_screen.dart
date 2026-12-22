@@ -40,6 +40,8 @@ import 'intake_form_screen.dart';
 import 'onboarding_paid_screen.dart' show IntakeConversationScreen, profileIsAiDependent;
 import 'high_risk_crisis_screens.dart';
 import 'ai_dependent_household_view.dart';
+import 'ai_dependent_link_consent_screen.dart';
+import '../services/ai_dependent_link.dart';
 import 'coaching_mesh_screen.dart';
 import 'community_mesh_screen.dart';
 import 'night_school_screen.dart';
@@ -807,6 +809,21 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
 
     try { sub?.cancel(); } catch (_) {}
     try { sock?.sink.close(); } catch (_) {}
+  }
+
+  Future<void> _openAiDependentLinkPage() async {
+    if (!AiDependentLink.canOpen(_profile)) return;
+    final linked = AiDependentLink.linkedMember(_familyMembers);
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AiDependentLinkConsentScreen(
+          profile: Map<String, dynamic>.from(_profile),
+          alreadyLinked: linked != null,
+          linkedUsername: (linked?['username'] ?? '').toString(),
+        ),
+      ),
+    );
+    if (mounted) _fetchFamilyMembers();
   }
 
   bool get _isCoachOnly => _currentPlanKey == 'COACH_ONLY';
@@ -2986,6 +3003,17 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
             _sectionHeader('FAMILY', Icons.family_restroom),
             _settingsCard([
               _actionRow(Icons.group_add, 'Invite Family Members', 'Add spouse and dependents to your plan', _showFamilyInviteDialog),
+              if (AiDependentLink.canOpen(_profile))
+                _actionRow(
+                  Icons.psychology_alt,
+                  AiDependentLink.householdHasActiveLink(_familyMembers)
+                      ? 'Manage Claude Link'
+                      : 'Link Claude',
+                  AiDependentLink.householdHasActiveLink(_familyMembers)
+                      ? 'Reveal the generated password or cancel the AI dependent link'
+                      : 'Consent, then link Claude as a free AI dependent',
+                  _openAiDependentLinkPage,
+                ),
               _infoRow('Plan', 'Sovereign Circle — Head of Household'),
             ]),
             const SizedBox(height: 12),

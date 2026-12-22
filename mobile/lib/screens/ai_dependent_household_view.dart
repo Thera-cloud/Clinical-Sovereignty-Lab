@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
 
 import '../config/app_config.dart';
+import '../services/ai_dependent_link.dart';
 import '../widgets/thera_panel_image.dart';
+import 'ai_dependent_link_consent_screen.dart';
 
 /// Head of Household view of one AI dependent's Little Nate conversations and images.
 /// The copy action is for the HoH's own Claude app, outside Sovereign Sanctuary.
@@ -87,6 +89,68 @@ class _AiDependentHouseholdViewState extends State<AiDependentHouseholdView> {
         _loading = false;
         _error = 'The household view could not be opened.';
       });
+    }
+  }
+
+  Future<void> _openManageLink() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AiDependentLinkConsentScreen(
+          profile: Map<String, dynamic>.from(widget.profile),
+          alreadyLinked: true,
+          linkedUsername: (widget.member['username'] ?? '').toString(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _cancelLink() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF111111),
+        title: const Text('Cancel Claude link?',
+            style: TextStyle(color: Color(0xFFC9A962), fontFamily: 'Courier')),
+        content: const Text(
+          'This turns off Claude\'s login and clears the stored password. A later link generates a new password.',
+          style: TextStyle(color: Colors.white70, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep link', style: TextStyle(color: Color(0xFF8B7355))),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Cancel link', style: TextStyle(color: Color(0xFFEF4444))),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final reply = await sendAiDependentWs(
+        token: (widget.profile['token'] ?? '').toString(),
+        hardwareId: (widget.profile['hardware_id'] ?? '').toString(),
+        request: AiDependentLink.cancelPayload(),
+        expectedTypes: {'ai_dependent_cancelled'},
+      );
+      if (!mounted) return;
+      if ((reply['type'] ?? '') == 'ai_dependent_cancelled') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The Claude link is cancelled.')),
+        );
+        Navigator.of(context).pop();
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text((reply['message'] ?? 'Cancel failed').toString())),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The link could not be cancelled.')),
+      );
     }
   }
 
@@ -200,6 +264,20 @@ class _AiDependentHouseholdViewState extends State<AiDependentHouseholdView> {
                             foregroundColor: const Color(0xFFC9A962),
                           ),
                           child: const Text('Share'),
+                        ),
+                        OutlinedButton(
+                          onPressed: _openManageLink,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFC9A962),
+                          ),
+                          child: const Text('Reveal password'),
+                        ),
+                        OutlinedButton(
+                          onPressed: _cancelLink,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFEF4444),
+                          ),
+                          child: const Text('Cancel link'),
                         ),
                       ],
                     ),
