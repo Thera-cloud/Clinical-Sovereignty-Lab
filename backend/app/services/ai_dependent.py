@@ -344,6 +344,7 @@ def plan_create(
         "credentials": {"username": username, "password": login_hash},
         "profile": dependent,
     }
+    stamp_joint_login(dependent)  # QUANTUM-CRYSTAL-ARCH — first 20-day window starts at link
     _store_slot(profile, model, username, sealed, now)
     return True, "AI_DEPENDENT_CREATED", {
         "username": username,

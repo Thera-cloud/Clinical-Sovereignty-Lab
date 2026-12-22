@@ -93,7 +93,33 @@ async def handle_ai_dependent_ws(websocket, message_type: str, data: Mapping[str
         await _send(websocket, {"type": "error", "message": "AI_DEPENDENT_FAILED"})
 
 
+def _is_live_bridge(mod) -> bool:
+    if mod is None:
+        return False
+    path = str(getattr(mod, "__file__", "") or "")
+    return (
+        path.endswith("bridge_server.py")
+        and hasattr(mod, "load_registry")
+        and hasattr(mod, "save_registry_async")
+    )
+
+
 def _bridge():
+    """Return the running bridge module.
+
+    Production starts with ``python -m app.websocket.bridge_server``, which
+    loads the live server as ``__main__``. Importing the package name again
+    creates a second module whose PostgreSQL store is never initialized, so
+    create would report success without writing the login row.
+    """
+    import sys
+
+    live = sys.modules.get("__main__")
+    if _is_live_bridge(live):
+        return live
+    named = sys.modules.get("app.websocket.bridge_server")
+    if _is_live_bridge(named) and getattr(named, "_pg_user_store", None) is not None:
+        return named
     import app.websocket.bridge_server as bridge
     return bridge
 
