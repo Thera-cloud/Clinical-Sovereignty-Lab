@@ -48,6 +48,8 @@ _PROTECTED_FILES = {
     "services/newsletter_library_recall.py": 2,
     "services/quantum_knowledge_field.py": 2,
     "services/studio_public_depth.py": 1,
+    "services/cross_domain_agent.py": 2,
+    "services/noetic_synthesis_stage3.py": 1,
 }
 
 # 2026-07-09 audit, part 4: these files also query `user_id IS NULL`, but are
@@ -109,6 +111,8 @@ _FORBIDDEN_OLD_SNIPPETS: dict[str, list[str]] = {
         "scope NOT IN ('archived', 'admin_only')",
     ],
     "services/studio_public_depth.py": [],
+    "services/cross_domain_agent.py": [],
+    "services/noetic_synthesis_stage3.py": [],
 }
 
 
