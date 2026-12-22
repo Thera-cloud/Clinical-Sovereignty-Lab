@@ -254,11 +254,11 @@ class SSEOrchestrator:
             ok = fail = 0
             try:
                 from app.sse.thera_world_engine import generate_journey_panel
+                from app.sse.journey_panel_audience import fetch_daily_journey_clients
                 async with self.db_pool.acquire() as conn:
-                    rows = await conn.fetch(
-                        "SELECT hardware_id FROM users "
-                        "WHERE role='CLIENT' AND subscription_status IN ('ACTIVE','TRIAL_ACTIVE') "
-                        "AND hardware_id IS NOT NULL AND hardware_id != ''")
+                    # FAMILY_PLAN_ACTIVE AI dependents join ACTIVE and TRIAL_ACTIVE.
+                    # SSE_IMAGERY_GENERATION_ENABLED is unchanged (production stays off).
+                    rows = await fetch_daily_journey_clients(conn)
                 from app.sse.layer1_identity_forge import needs_symbol_review
                 for r in rows:
                     try:
