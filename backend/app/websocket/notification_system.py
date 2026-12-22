@@ -893,6 +893,36 @@ class NotificationSystem:
         )
         return await self.send_sms(to_phone, body)
 
+    async def send_password_change_code_email(self, to_email: str, code: str,
+                                              username: str = "") -> bool:
+        """Send logged-in password-change approval code by email."""
+        content = f"""
+        <h2 style="color: #22d3ee;">Password Change Approval</h2>
+        <p>Hi{f' {username}' if username else ''},</p>
+        <p>Use this code to approve the password change on your Sovereign Sanctuary account:</p>
+        <div style="background-color: #0f172a; padding: 20px; border-radius: 8px;
+                    text-align: center; margin: 20px 0;">
+            <p style="color: #22d3ee; font-size: 28px; font-weight: bold; letter-spacing: 6px; margin: 0;">
+                {code}
+            </p>
+        </div>
+        <p style="color: #64748b; font-size: 12px;">Valid for 10 minutes. If you did not request this, ignore this email and keep your current password.</p>
+        """
+        return await self._send_email(
+            to_email=to_email,
+            subject="Approve your Little Nate password change",
+            content=content,
+            notification_type="info",
+        )
+
+    async def send_password_change_sms(self, to_phone: str, code: str) -> bool:
+        """Send logged-in password-change approval code via SMS."""
+        body = (
+            f"Your Sovereign Sanctuary password change code is: {code}\n\n"
+            f"Valid for 10 minutes. Do not share this code with anyone."
+        )
+        return await self.send_sms(to_phone, body)
+
     async def send_family_invitation(self, contact: str, inviter_name: str,
                                      token: str, invitee_name: str = "") -> bool:
         """Send family invite via Twilio (phone) or SendGrid (email).

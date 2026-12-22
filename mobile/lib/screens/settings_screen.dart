@@ -1873,6 +1873,237 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
     }
   }
 
+  Future<void> _showChangePasswordDialog() async {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    final codeCtrl = TextEditingController();
+    final email = (_profile['email'] ?? '').toString().trim();
+    final phone = (_profile['phone'] ?? '').toString().trim();
+    var channel = email.contains('@') ? 'email' : (phone.isNotEmpty ? 'phone' : 'email');
+    var awaitingCode = false;
+    var busy = false;
+    var destination = '';
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDlg) {
+        Future<void> sendCode() async {
+          final current = currentCtrl.text;
+          final next = newCtrl.text;
+          final confirm = confirmCtrl.text;
+          if (current.isEmpty || next.isEmpty) {
+            setDlg(() => errorText = 'Current password and new password are required');
+            return;
+          }
+          if (next.length < 6) {
+            setDlg(() => errorText = 'Password must be at least 6 characters');
+            return;
+          }
+          if (next != confirm) {
+            setDlg(() => errorText = 'New passwords do not match');
+            return;
+          }
+          if (channel == 'email' && !email.contains('@')) {
+            setDlg(() => errorText = 'No email is on file for this account');
+            return;
+          }
+          if (channel == 'phone' && phone.isEmpty) {
+            setDlg(() => errorText = 'No phone number is on file for this account');
+            return;
+          }
+          setDlg(() {
+            busy = true;
+            errorText = null;
+          });
+          try {
+            final token = (_profile['token'] ?? widget.profile['token'] ?? '').toString();
+            final hwId = (_profile['hardware_id'] ?? widget.profile['hardware_id'] ?? '').toString();
+            final resp = await _ephemeralWsRequest(
+              token: token,
+              hardwareId: hwId,
+              request: {
+                'type': 'client_password_change_request',
+                'current_password': current,
+                'new_password': next,
+                'channel': channel,
+              },
+              expectedTypes: {'client_password_change_code_sent', 'error'},
+            );
+            if ((resp['type'] ?? '') == 'error') {
+              setDlg(() {
+                busy = false;
+                errorText = (resp['message'] ?? 'Could not send approval code').toString();
+              });
+              return;
+            }
+            setDlg(() {
+              busy = false;
+              awaitingCode = true;
+              destination = (resp['destination'] ?? '').toString();
+            });
+          } catch (e) {
+            setDlg(() {
+              busy = false;
+              errorText = 'Could not send approval code';
+            });
+          }
+        }
+
+        Future<void> confirmCode() async {
+          final code = codeCtrl.text.trim();
+          if (code.length != 6) {
+            setDlg(() => errorText = 'Enter the 6-digit approval code');
+            return;
+          }
+          setDlg(() {
+            busy = true;
+            errorText = null;
+          });
+          try {
+            final token = (_profile['token'] ?? widget.profile['token'] ?? '').toString();
+            final hwId = (_profile['hardware_id'] ?? widget.profile['hardware_id'] ?? '').toString();
+            final resp = await _ephemeralWsRequest(
+              token: token,
+              hardwareId: hwId,
+              request: {
+                'type': 'client_password_change_confirm',
+                'code': code,
+              },
+              expectedTypes: {'client_password_change_success', 'error'},
+            );
+            if ((resp['type'] ?? '') == 'error') {
+              setDlg(() {
+                busy = false;
+                errorText = (resp['message'] ?? 'Approval failed').toString();
+              });
+              return;
+            }
+            await _bioIdentity.clearCredentials(role: 'CLIENT');
+            if (ctx.mounted) Navigator.of(ctx).pop();
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Password updated. Use the new password next time you sign in.')),
+              );
+            }
+          } catch (e) {
+            setDlg(() {
+              busy = false;
+              errorText = 'Approval failed';
+            });
+          }
+        }
+
+        InputDecoration deco(String label) => InputDecoration(
+              labelText: label,
+              labelStyle: const TextStyle(color: Colors.grey, fontSize: 12),
+              enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF252525))),
+              focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _Design.gold)),
+            );
+
+        return AlertDialog(
+          backgroundColor: _Design.bgCard,
+          title: const Text('CHANGE PASSWORD', style: TextStyle(color: _Design.gold, fontFamily: 'Courier', fontSize: 16)),
+          content: SizedBox(
+            width: 360,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!awaitingCode) ...[
+                    TextField(
+                      controller: currentCtrl,
+                      obscureText: true,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: deco('Current password'),
+                    ),
+                    TextField(
+                      controller: newCtrl,
+                      obscureText: true,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: deco('New password'),
+                    ),
+                    TextField(
+                      controller: confirmCtrl,
+                      obscureText: true,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: deco('Confirm new password'),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text('Send approval code to', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    RadioListTile<String>(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: _Design.gold,
+                      title: Text(
+                        email.contains('@') ? 'Email on file' : 'Email on file (none)',
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      value: 'email',
+                      groupValue: channel,
+                      onChanged: email.contains('@') ? (v) => setDlg(() => channel = v ?? 'email') : null,
+                    ),
+                    RadioListTile<String>(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: _Design.gold,
+                      title: Text(
+                        phone.isNotEmpty ? 'Phone on file' : 'Phone on file (none)',
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      value: 'phone',
+                      groupValue: channel,
+                      onChanged: phone.isNotEmpty ? (v) => setDlg(() => channel = v ?? 'phone') : null,
+                    ),
+                  ] else ...[
+                    Text(
+                      destination.isNotEmpty
+                          ? 'Enter the 6-digit code sent to $destination.'
+                          : 'Enter the 6-digit approval code.',
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    TextField(
+                      controller: codeCtrl,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: deco('Approval code'),
+                    ),
+                  ],
+                  if (errorText != null) ...[
+                    const SizedBox(height: 8),
+                    Text(errorText!, style: const TextStyle(color: _Design.red, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('CANCEL', style: TextStyle(color: Colors.white54)),
+            ),
+            TextButton(
+              onPressed: busy ? null : (awaitingCode ? confirmCode : sendCode),
+              child: Text(
+                busy ? 'WORKING...' : (awaitingCode ? 'CONFIRM' : 'SEND CODE'),
+                style: const TextStyle(color: _Design.gold),
+              ),
+            ),
+          ],
+        );
+      }),
+    );
+
+    currentCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
+    codeCtrl.dispose();
+  }
+
   // SOVEREIGN-VOICE: B3 — await persisted confirmation before declaring success.
   Future<void> _saveNotificationPrefs() async {
     if (_savingNotifPrefs) return;
@@ -3903,6 +4134,12 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                   style: TextStyle(color: _Design.textSecondary, fontSize: 11),
                 ),
               ),
+            _actionRow(
+              Icons.lock_outline,
+              'Change Password',
+              'Requires your current password and an email or phone approval code',
+              _showChangePasswordDialog,
+            ),
           ]),
           const SizedBox(height: 20),
 

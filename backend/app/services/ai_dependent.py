@@ -161,6 +161,8 @@ def public_profile(profile: Any) -> Any:
     for key in list(safe):
         if key == VAULT_KEY or str(key).startswith("_ai_dependent"):
             safe.pop(key, None)
+        if str(key).startswith("password_change_"):
+            safe.pop(key, None)
     return safe
 
 

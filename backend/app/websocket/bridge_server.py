@@ -13756,6 +13756,7 @@ async def handle_client(websocket, path=None):
                 "forgot_password_request", "forgot_password_confirm",
                 "force_password_change",
                 "forgot_password_phone_request", "forgot_password_phone_confirm",
+                "client_password_change_request", "client_password_change_confirm",
                 "forgot_username_request",
                 # --- Public Trial Funnel (anonymous, pre-auth) ---
                 "public_trial_start", "public_trial_chat", "public_trial_capture_email",
@@ -14889,6 +14890,18 @@ async def handle_client(websocket, path=None):
                             break
                     if not _fpc_done:
                         await websocket.send(json.dumps({"type": "error", "message": "Account not found"}))
+
+            # === CLIENT SETTINGS PASSWORD CHANGE (current password + email/phone code) ===
+            elif t in ("client_password_change_request", "client_password_change_confirm"):
+                from app.websocket.client_password_change import handle_client_password_change
+                await handle_client_password_change(
+                    websocket, d, current_profile,
+                    load_registry=load_registry,
+                    save_registry_async=save_registry_async,
+                    hash_password=hash_password,
+                    verify_password=verify_password,
+                    notification_system=notification_system,
+                )
 
             # === FORGOT PASSWORD PHONE REQUEST (public, SMS-based) ===
             elif t == "forgot_password_phone_request":
@@ -17400,7 +17413,10 @@ async def handle_client(websocket, path=None):
                     # Strip sensitive fields before returning
                     for _sensitive in ("password", "password_hash", "credentials", "totp_secret",
                                        "webauthn_challenge", "webauthn_auth_challenge",
-                                       "sms_verification_code", "session_token"):
+                                       "sms_verification_code", "session_token",
+                                       "password_change_code_hash", "password_change_expires",
+                                       "password_change_attempts", "password_change_new_hash",
+                                       "password_change_channel"):
                         _gp_profile.pop(_sensitive, None)
                     await websocket.send(json.dumps({
                         "type": "profile_loaded",
