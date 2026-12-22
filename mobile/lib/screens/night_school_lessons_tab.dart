@@ -380,8 +380,8 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
           controller: _texts[id],
           enabled: !busy,
           minLines: 2,
-          maxLines: 10,
-          maxLength: 1500,
+          maxLines: 16,
+          maxLength: 6000,
           style: const TextStyle(color: _Design.textPrimary, fontSize: 14, height: 1.4),
           decoration: const InputDecoration(
             labelText: 'Text to share (you can edit it)',

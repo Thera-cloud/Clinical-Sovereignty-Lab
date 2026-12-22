@@ -77,8 +77,8 @@ _DEEP_RECALL_TTL = 300.0  # seconds
 # pre-existing behavior exactly (unset env = no change).
 import os as _os
 _RECALL_MAX_ENV = (_os.getenv("BRIDGE_RECALL_MAX_RESULTS", "") or "").strip()
-_USER_SNIPPET = int(_os.getenv("BRIDGE_RECALL_USER_SNIPPET", "300"))
-_GLOBAL_SNIPPET = int(_os.getenv("BRIDGE_RECALL_GLOBAL_SNIPPET", "200"))
+_USER_SNIPPET = int(_os.getenv("BRIDGE_RECALL_USER_SNIPPET", "6000"))
+_GLOBAL_SNIPPET = int(_os.getenv("BRIDGE_RECALL_GLOBAL_SNIPPET", "6000"))
 _SYNC_DEEP_RECALL = (_os.getenv("BRIDGE_SYNC_DEEP_RECALL", "") or "").strip().lower() in ("1", "true", "yes", "on")
 _SYNC_DEEP_TIMEOUT_S = float(_os.getenv("BRIDGE_SYNC_DEEP_TIMEOUT_S", "1.8"))
 _VALIDATOR_FILTER_RECALL = (_os.getenv("BRIDGE_VALIDATOR_FILTER_RECALL", "") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -1275,9 +1275,9 @@ async def crystallize_from_conversation(
     if score < effective_min_score:
         return None
 
-    # Build concise crystal text from user disclosure + Nate's reflection
-    user_snippet = user_text[:300].strip()
-    nate_snippet = nate_response[:200].strip() if nate_response else ""
+    # Keep the current turn whole. The pending lesson adds surrounding turns.
+    user_snippet = (user_text or "").strip()
+    nate_snippet = (nate_response or "").strip()
 
     name_tag = user_name or hardware_id[:12]
     crystal_text = (
@@ -1368,10 +1368,20 @@ async def crystallize_from_conversation(
                     schedule_wisdom_extraction_after_conversation,
                 )
 
+                lesson_text = crystal_text
+                try:
+                    from app.services.lesson_context import build_conversation_lesson
+                    built = await build_conversation_lesson(
+                        db_pool, hardware_id, user_text, nate_response,
+                    )
+                    if built:
+                        lesson_text = built
+                except Exception as _lesson_err:
+                    logger.debug("crystal_bridge: contextual lesson skipped: %s", _lesson_err)
                 schedule_wisdom_extraction_after_conversation(
                     db_pool,
                     hardware_id,
-                    crystal_text,
+                    lesson_text,
                     str(user_uuid) if user_uuid else None,
                     matched_domain,
                     origin_surface,
