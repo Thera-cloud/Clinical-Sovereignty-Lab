@@ -610,19 +610,32 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
               child: const Center(child: Text('N', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)))),
             Flexible(child: Container(padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: n ? const Color(0xFF111111) : _gd.withOpacity(0.15), borderRadius: BorderRadius.circular(12)),
-              child: Text(m['text'] ?? '', style: TextStyle(color: n ? Colors.white : _gd, fontSize: 15, fontFamily: 'DM Sans', height: 1.5)))),
+              child: Semantics(
+                label: n ? 'Little Nate' : 'Your intake answer',
+                child: Text(m['text'] ?? '', style: TextStyle(color: n ? Colors.white : _gd, fontSize: 15, fontFamily: 'DM Sans', height: 1.5))))),
         ]));
       })),
       if (!_done) Container(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         decoration: const BoxDecoration(color: Color(0xFF0A0A0A), border: Border(top: BorderSide(color: Color(0xFF222222)))),
         child: Row(children: [
-          Expanded(child: TextField(controller: _ctrl, style: const TextStyle(color: Colors.white, fontSize: 15), maxLines: 3, minLines: 1,
+          Expanded(child: Semantics(
+            label: 'Theraworld intake answer',
+            textField: true,
+            child: TextField(controller: _ctrl, style: const TextStyle(color: Colors.white, fontSize: 15), maxLines: 3, minLines: 1,
             decoration: InputDecoration(hintText: 'Share with Nate...', hintStyle: TextStyle(color: _ts.withOpacity(0.5)),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
               filled: true, fillColor: const Color(0xFF111111), contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
-            onSubmitted: (_) => _send())),
+            onSubmitted: (_) => _send()))),
           const SizedBox(width: 8),
-          IconButton(icon: Icon(_busy ? Icons.hourglass_top : Icons.send, color: _cy), onPressed: _busy ? null : _send),
+          Semantics(
+            label: 'Send intake answer',
+            button: true,
+            child: IconButton(
+              tooltip: 'Send intake answer',
+              icon: Icon(_busy ? Icons.hourglass_top : Icons.send, color: _cy),
+              onPressed: _busy ? null : _send,
+            ),
+          ),
         ])),
     ]));
 }

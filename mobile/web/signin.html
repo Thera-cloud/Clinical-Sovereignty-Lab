@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — Sovereign Sanctuary</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500&family=DM+Sans:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      --void: #050505;
+      --chamber: #0A0A0A;
+      --elevated: #111111;
+      --gold: #C9A962;
+      --gold-bright: #E8D5A3;
+      --line: #2a2418;
+      --muted: #8B7355;
+      --alert: #EF4444;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--void); color: #f3f0e8; }
+    body {
+      font-family: "DM Sans", sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    main {
+      width: min(420px, 100%);
+      background: var(--chamber);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 32px 28px 28px;
+    }
+    h1 {
+      font-family: "Cormorant Garamond", Georgia, serif;
+      font-weight: 500;
+      font-size: 40px;
+      line-height: 1;
+      margin: 0 0 8px;
+      color: var(--gold-bright);
+    }
+    p.lede { margin: 0 0 28px; color: var(--muted); font-size: 14px; }
+    label { display: block; margin: 0 0 8px; color: var(--gold); font-size: 13px; letter-spacing: 0.04em; }
+    input {
+      width: 100%;
+      margin: 0 0 18px;
+      padding: 14px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--elevated);
+      color: #fff;
+      font: 16px "DM Sans", sans-serif;
+    }
+    input:focus { outline: 2px solid var(--gold); border-color: transparent; }
+    button {
+      width: 100%;
+      margin-top: 4px;
+      padding: 14px 16px;
+      border: 0;
+      border-radius: 999px;
+      background: var(--gold);
+      color: #111;
+      font: 600 15px "DM Sans", sans-serif;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    #sign-in-error {
+      min-height: 1.2em;
+      margin: 14px 0 0;
+      color: var(--alert);
+      font-size: 14px;
+    }
+    a.back {
+      display: inline-block;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sign in</h1>
+    <p class="lede">Client portal. Username and password stay on this page.</p>
+    <form id="sign-in-form" method="post" action="/signin.html" autocomplete="on">
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button id="sign-in" type="submit">Sign in</button>
+      <p id="sign-in-error" role="alert"></p>
+    </form>
+    <a class="back" href="/">Back to the sanctuary</a>
+  </main>
+  <script>
+    (function () {
+      var form = document.getElementById("sign-in-form");
+      var userEl = document.getElementById("username");
+      var passEl = document.getElementById("password");
+      var button = document.getElementById("sign-in");
+      var errorEl = document.getElementById("sign-in-error");
+      var wsUrl = resolveWsUrl();
+
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        var username = userEl.value.trim();
+        var secret = passEl.value;
+        if (!username || !secret) {
+          errorEl.textContent = "Enter your username and password.";
+          return;
+        }
+        errorEl.textContent = "";
+        button.disabled = true;
+        signIn(username, secret);
+      });
+
+      function resolveWsUrl() {
+        var href = window.location.href;
+        var match = href.match(/(?:^|[?&#])ws=([^&#]+)/);
+        if (match) {
+          try { return decodeURIComponent(match[1]); } catch (e) {}
+        }
+        var host = window.location.hostname;
+        if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".local") ||
+            host === "app.sovereignsanctuary.net" || host.indexOf("app.") === 0 ||
+            host === "coach.sovereignsanctuary.net" || host.indexOf("coach.") === 0) {
+          return "wss://api.sovereignsanctuary.net/ws";
+        }
+        var scheme = window.location.protocol === "https:" ? "wss" : "ws";
+        return scheme + "://" + host + "/ws";
+      }
+
+      function signIn(username, secret) {
+        var ws;
+        var sent = false;
+        var settled = false;
+        var timer = window.setTimeout(function () {
+          fail("The sanctuary did not answer. Try again.");
+          try { ws.close(); } catch (e) {}
+        }, 30000);
+
+        function fail(message) {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          button.disabled = false;
+          errorEl.textContent = message || "Sign-in failed.";
+        }
+
+        function succeed(data) {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          var profile = data.profile && typeof data.profile === "object" ? data.profile : {};
+          delete profile.password;
+          delete profile.credentials;
+          if (!profile.username) profile.username = username;
+          var payload = {
+            username: username,
+            token: data.token || "",
+            profile: profile,
+            consent_update_needed: data.consent_update_needed === true,
+            coach_ethics_needed: data.coach_ethics_needed === true
+          };
+          passEl.value = "";
+          try {
+            sessionStorage.setItem("sc_html_signin", JSON.stringify(payload));
+          } catch (e) {
+            fail("This browser blocked session storage. Allow it for this site and try again.");
+            return;
+          }
+          window.location.replace("/");
+        }
+
+        try {
+          ws = new WebSocket(wsUrl);
+        } catch (e) {
+          fail("Could not open a connection.");
+          return;
+        }
+
+        function sendLogin() {
+          if (sent || settled) return;
+          sent = true;
+          ws.send(JSON.stringify({
+            type: "login_request",
+            username: username,
+            password: secret,
+            expected_role: "CLIENT",
+            client_context: "client_web",
+            client_telemetry: { attempt_number: 1, surface: "html_signin" }
+          }));
+        }
+
+        ws.onopen = function () {
+          window.setTimeout(sendLogin, 800);
+        };
+        ws.onerror = function () {
+          fail("Could not reach the sanctuary.");
+        };
+        ws.onclose = function () {
+          if (!settled) fail("The connection closed before sign-in finished.");
+        };
+        ws.onmessage = function (ev) {
+          var data;
+          try { data = JSON.parse(ev.data); } catch (e) { return; }
+          if (!data || !data.type) return;
+          if (data.type === "connected") {
+            sendLogin();
+            return;
+          }
+          if (data.type === "login_success") {
+            if (!data.token) {
+              fail("Sign-in succeeded without a session. Try again.");
+              return;
+            }
+            succeed(data);
+            try { ws.close(); } catch (e) {}
+            return;
+          }
+          if (data.type === "force_password_reset" && data.token) {
+            settled = true;
+            window.clearTimeout(timer);
+            passEl.value = "";
+            window.location.replace("/?reset_token=" + encodeURIComponent(data.token));
+            return;
+          }
+          if (data.type === "login_failed" || data.type === "login_failure" || data.type === "error") {
+            fail(data.message || "Sign-in failed.");
+            try { ws.close(); } catch (e) {}
+          }
+        };
+      }
+    })();
+  </script>
+</body>
+</html>
