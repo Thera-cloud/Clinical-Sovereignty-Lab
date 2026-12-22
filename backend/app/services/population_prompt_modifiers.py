@@ -180,6 +180,8 @@ def build_population_prompt_suffix(
         family_concern_nondisclosure_block(profile),
         lethal_means_block(profile, user_text),
     ]
+    from app.services.ai_dependent_instructions import little_nate_process_block
+    parts.append(little_nate_process_block(profile))
     return "".join(p for p in parts if p)
 
 

@@ -1544,10 +1544,27 @@ RULES:
         if context_injection:
             conversation_text = context_injection + "\n\n" + conversation_text
 
+        # Process only. Empty unless an AI dependent is the subject or on CoachN's roster.
+        ai_suffix = ""
+        try:
+            from app.services.ai_dependent_instructions import coach_process_suffix
+            _ai_ids = []
+            if focused_cid:
+                _ai_ids.append(str(focused_cid))
+            if briefing and isinstance(briefing, dict):
+                _b_client = briefing.get("client") if isinstance(briefing.get("client"), dict) else {}
+                _b_cid = briefing.get("client_id") or _b_client.get("id")
+                if _b_cid:
+                    _ai_ids.append(str(_b_cid))
+            ai_suffix = await coach_process_suffix(self.db_pool, coach_username, _ai_ids)
+        except Exception as e:
+            logger.warning("Coach chat AI dependent prompt: %s", e)
+
         # Call Azure OpenAI with the COACH prompt (context preserved — never tail-truncated away)
         response_text = await self._call_azure_coach_chat(
             conversation_text,
             context_prefix=context_injection,
+            system_suffix=ai_suffix,
         )
 
         # Post-filter: sanitize any restricted IP that leaked into the response
@@ -1591,6 +1608,7 @@ RULES:
         self,
         conversation_text: str,
         context_prefix: str = "",
+        system_suffix: str = "",
     ) -> str:
         """Call Azure OpenAI with the COACH_NATE_SYSTEM_PROMPT."""
         endpoint = settings.AZURE_OPENAI_ENDPOINT.rstrip("/")
@@ -1621,9 +1639,13 @@ RULES:
         else:
             user_content = conversation_text
 
+        system_content = COACH_NATE_SYSTEM_PROMPT
+        suffix = (system_suffix or "").strip()
+        if suffix:
+            system_content = system_content + "\n\n" + suffix
         payload = {
             "messages": [
-                {"role": "system", "content": COACH_NATE_SYSTEM_PROMPT},
+                {"role": "system", "content": system_content},
                 {"role": "user", "content": user_content},
             ],
             "max_completion_tokens": 8000,

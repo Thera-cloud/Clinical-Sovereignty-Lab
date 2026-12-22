@@ -6545,6 +6545,11 @@ async def sse_client_recap(request: Request, _user: dict = Depends(_sse_auth)):
     except Exception:
         result["explore_region"] = "wander"
         result["regions"] = []
+    try:
+        from app.services.ai_dependent_instructions import attach_login_facts
+        await attach_login_facts(pool, _user, result)
+    except Exception as e:
+        logger.warning("sse_client_recap ai facts: %s", e)
     return result
 
 
