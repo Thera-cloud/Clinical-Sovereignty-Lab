@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS lesson_reviews (
     extraction_id            UUID PRIMARY KEY
                              REFERENCES wisdom_extractions(id) ON DELETE CASCADE,
     explanation              TEXT,
+    ai_source                VARCHAR(40),  -- set when the lesson came from an AI account, e.g. 'claude'
     approved_text            TEXT,
     approved_by              VARCHAR(256),
     approved_by_hardware_id  VARCHAR(256),

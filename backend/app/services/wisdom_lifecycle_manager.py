@@ -247,9 +247,10 @@ class WisdomLifecycleManager:
         if not self.db:
             return 0
         try:
-            from app.services.lesson_approval import keep_private_copy
+            from app.services.lesson_approval import keep_private_copy, tag_ai_lessons
 
             async with self.db.acquire() as conn:
+                await tag_ai_lessons(conn)
                 rows = await conn.fetch(
                     """
                     SELECT id::text AS id, user_id, content, domain, source, crystal_id

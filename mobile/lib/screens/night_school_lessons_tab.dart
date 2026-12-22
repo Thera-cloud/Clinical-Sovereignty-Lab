@@ -12,6 +12,7 @@ class _Design {
   static const bgElevated = Color(0xFF111111);
   static const gold = Color(0xFFC9A962);
   static const cyan = Color(0xFF4ECDC4);
+  static const purple = Color(0xFF9D4EDD);
   static const red = Color(0xFFEF4444);
   static const textPrimary = Color(0xFFFFFFFF);
   static const textSecondary = Color(0xFFA0A0A0);
@@ -294,6 +295,7 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
     final id = '${lesson['id']}';
     final busy = _busy.contains(id);
     final source = '${lesson['source'] ?? ''}';
+    final ai = '${lesson['ai_source'] ?? ''}';
     final learned = DateTime.tryParse('${lesson['learned_at'] ?? ''}')?.toLocal();
     final notice = _notices[id];
     return Container(
@@ -313,6 +315,20 @@ class _NightSchoolLessonsTabState extends State<NightSchoolLessonsTab>
           ].join('  ·  '),
           style: const TextStyle(color: _Design.textSecondary, fontSize: 12),
         ),
+        if (ai.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: _Design.purple),
+            ),
+            child: Text(
+              'From an AI account${ai == 'ai' ? '' : ' (${ai[0].toUpperCase()}${ai.substring(1)})'}, not a person',
+              style: const TextStyle(color: _Design.textPrimary, fontSize: 12),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         const Text('LITTLE NATE EXPLAINS',
             style: TextStyle(color: _Design.cyan, fontSize: 11, letterSpacing: 1.2)),

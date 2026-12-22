@@ -58,7 +58,8 @@ class FakeDB:
     def _joined(self, lesson):
         user = next((u for u in self.users if u["id"] == lesson["user_id"]), {})
         return {**lesson, **{k: user.get(k) for k in ("username", "hardware_id", "name")},
-                "explanation": self.reviews.get(lesson["id"], {}).get("explanation")}
+                "explanation": self.reviews.get(lesson["id"], {}).get("explanation"),
+                "ai_source": self.reviews.get(lesson["id"], {}).get("ai_source")}
 
     async def fetchrow(self, sql, *args):
         if "FROM users WHERE username" in sql:
@@ -95,6 +96,8 @@ class FakeDB:
             return args[0]
         if "COUNT(*)" in sql:
             return sum(1 for r in self.lessons.values() if r["status"] == "pending")
+        if "SELECT EXISTS" in sql:
+            return any(u.get("ai") and args[0] in (u["hardware_id"], u["username"], u["id"]) for u in self.users)
         if "FROM users" in sql:
             for u in self.users:
                 if args[0] in (u["hardware_id"], u["username"], u["id"]):
@@ -135,7 +138,12 @@ class FakeDB:
         return []
 
     async def execute(self, sql, *args):
-        if "INSERT INTO lesson_reviews (extraction_id, explanation)" in sql:
+        if "INSERT INTO lesson_reviews (extraction_id, ai_source)" in sql:
+            for row in self.lessons.values():
+                model = next((u.get("ai") for u in self.users if u["id"] == row["user_id"]), None)
+                if model:
+                    self.reviews.setdefault(row["id"], {}).setdefault("ai_source", model)
+        elif "INSERT INTO lesson_reviews (extraction_id, explanation)" in sql:
             self.reviews.setdefault(str(args[0]), {})["explanation"] = args[1]
         elif "INSERT INTO lesson_reviews" in sql:
             self.reviews.setdefault(str(args[0]), {}).update(
@@ -153,9 +161,9 @@ class FakeDB:
 
     # Test helpers
 
-    async def add_user(self, username, role, hardware_id, name):
+    async def add_user(self, username, role, hardware_id, name, ai=None):
         new = str(uuid.uuid4())
-        self.users.append(dict(id=new, username=username, role=role, hardware_id=hardware_id, name=name))
+        self.users.append(dict(id=new, username=username, role=role, hardware_id=hardware_id, name=name, ai=ai))
         return new
 
     async def add_lesson(self, content, user_id=None, approved=False, status="pending", by=None, source="conversation"):
@@ -183,11 +191,12 @@ class PgDB:
     def acquire(self):
         return self.pool.acquire()
 
-    async def add_user(self, username, role, hardware_id, name):
+    async def add_user(self, username, role, hardware_id, name, ai=None):
         return str(await self.pool.fetchval(
             """INSERT INTO users (username, role, hardware_id, password_hash, name, profile_data)
                VALUES ($1, $2, $3, 'x', $4, $5::jsonb) RETURNING id""",
-            username, role, hardware_id, name, json.dumps({"name": name}),
+            username, role, hardware_id, name,
+            json.dumps({"name": name, **({"ai_dependent": True, "ai_model": ai} if ai else {})}),
         ))
 
     async def add_lesson(self, content, user_id=None, approved=False, status="pending", by=None, source="conversation"):
@@ -532,6 +541,100 @@ async def test_coach_note_is_decided_once_in_the_lesson_queue(db, api):
     assert api.director.get_pending_notes() == []
     prompt = api.director.get_wisdom_for_prompt()
     assert LESSON in prompt and "Marisol" not in prompt
+
+
+# --- Lessons from an AI account ------------------------------------------------------------
+
+async def test_ai_lesson_is_tagged_and_waits_for_coachn(db, api):
+    from app.services.wisdom_lifecycle_manager import WisdomLifecycleManager
+
+    claude = await db.add_user("claude", "CLIENT", "CLIENT_CLAUDE_ID", "Claude Buddy", ai="claude")
+    lesson_id = await db.add_lesson(RAW, claude)
+    human_id = await db.add_lesson("Another lesson, from a person, about pausing before a reply.", db.client)
+    manager = WisdomLifecycleManager(db, None)
+    await manager.auto_absorb_high_confidence()
+    assert (await db.lesson(lesson_id))["status"] == "pending"
+    assert await shared_memory(db) == []
+
+    page = (await api(COACHN, "GET", "/lessons")).json()
+    assert {i["id"]: i["ai_source"] for i in page["lessons"]} == {lesson_id: "claude", human_id: None}
+    for profile in (ADMIN, OTHER_COACH, AUDIT):
+        response = await api(profile, "POST", f"/lessons/{lesson_id}/approve", json={"text": LESSON})
+        assert response.status_code == 403
+        assert not await manager.absorb_wisdom(lesson_id, "CoachN", approver=profile, approved_text=LESSON)
+    assert await shared_memory(db) == []
+
+    response = await api(COACHN, "POST", f"/lessons/{lesson_id}/approve", json={"text": LESSON})
+    assert response.json()["approved"] is True
+    assert await shared_memory(db) == [LESSON]
+
+
+async def test_ai_words_never_become_training_pairs(db):
+    from app.services.littlenate_reward import LittleNateReward
+
+    await db.add_user("claude", "CLIENT", "CLIENT_CLAUDE_ID", "Claude Buddy", ai="claude")
+    stored = []
+
+    class Conn:
+        fetchval = staticmethod(lambda sql, ref: _exists(ref))
+
+        async def execute(self, sql, *args):
+            stored.append(args[0])
+
+    async def _exists(ref):
+        return await la.is_ai_account(db, ref)
+
+    class Pool:
+        def acquire(self):
+            return self
+
+        async def __aenter__(self):
+            return Conn()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    reward = LittleNateReward(Pool())
+    for speaker in ("claude", "CLIENT_CLAUDE_ID", "marisol_v"):
+        await reward.score_and_store(speaker, "reply", c_knowledge=1, c_quantum_self=1, speaker=speaker)
+    assert stored == ["marisol_v"]
+
+
+async def test_training_data_leaves_out_shared_ai_lessons(db):
+    if not isinstance(db, PgDB):
+        pytest.skip("needs a real database")
+    claude = await db.add_user("claude", "CLIENT", "CLIENT_CLAUDE_ID", "Claude Buddy", ai="claude")
+    lesson_id = await db.add_lesson(RAW, claude)
+    human_text = "When plans feel heavy, one small promise for the week is easier to keep."
+    human_id = await db.add_lesson("Raw: " + human_text, db.client)
+    assert (await la.approve_lesson(db, COACHN, human_id, human_text))["approved"]
+    assert (await la.approve_lesson(db, COACHN, lesson_id, LESSON))["approved"]
+    assert set(await shared_memory(db)) == {LESSON, human_text}
+    await db.pool.execute(
+        "INSERT INTO nate_intelligence_crystals (crystal_text, scope, generation, confidence, content_hash) "
+        "VALUES ('built from several memories', 'global', 1, 0.9, 'built')")
+    rows = await db.pool.fetch(
+        f"SELECT crystal_text FROM nate_intelligence_crystals c WHERE scope = 'global' AND {la.NOT_FROM_AI_LESSON}")
+    assert [r["crystal_text"] for r in rows] == [human_text]
+    # The tag stays when the AI account is removed.
+    await db.pool.execute("DELETE FROM nate_intelligence_crystals WHERE user_id = $1::uuid", claude)
+    await db.pool.execute("DELETE FROM users WHERE id = $1::uuid", claude)
+    assert await db.pool.fetchval(
+        "SELECT ai_source FROM lesson_reviews WHERE extraction_id = $1::uuid", lesson_id) == "claude"
+
+
+async def test_training_pipeline_uses_both_filters():
+    from app.services.training_pipeline import TrainingPipeline
+
+    seen = []
+
+    class Pool(FakeDB):
+        async def fetch(self, sql, *args):
+            seen.append(sql)
+            return []
+
+    await TrainingPipeline(Pool()).collect_training_data()
+    assert la.NOT_FROM_AI_LESSON in seen[0] and la.NOT_AI_CLIENT in seen[1]
 
 
 # --- Crystal factory -------------------------------------------------------------------

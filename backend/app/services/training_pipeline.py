@@ -58,17 +58,20 @@ class TrainingPipeline:
 
     async def collect_training_data(self, limit: int = 1000) -> List[TrainingExample]:
         """Collect training examples from helix thoughts, crystals, and session summaries."""
+        from app.services.lesson_approval import NOT_AI_CLIENT, NOT_FROM_AI_LESSON
+
         examples = []
         if not self._db_pool:
             logger.warning("TrainingPipeline: no db_pool, cannot collect data")
             return examples
 
         async with self._db_pool.acquire() as conn:
-            rows = await conn.fetch("""
+            rows = await conn.fetch(f"""
                 SELECT crystal_text, domain, confidence, source_count
-                FROM nate_intelligence_crystals
+                FROM nate_intelligence_crystals c
                 WHERE scope = 'global' AND confidence > 0.6
                   AND superseded_by IS NULL
+                  AND {NOT_FROM_AI_LESSON}
                 ORDER BY recall_count DESC
                 LIMIT $1
             """, limit // 2)
@@ -82,10 +85,11 @@ class TrainingPipeline:
                     metadata={"source_count": r["source_count"]},
                 ))
 
-            sum_rows = await conn.fetch("""
+            sum_rows = await conn.fetch(f"""
                 SELECT summary_text, session_type
-                FROM coaching_sessions
+                FROM coaching_sessions s
                 WHERE summary_text IS NOT NULL AND LENGTH(summary_text) > 100
+                  AND {NOT_AI_CLIENT}
                 ORDER BY scheduled_at DESC
                 LIMIT $1
             """, limit // 2)

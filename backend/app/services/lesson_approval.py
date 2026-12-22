@@ -262,6 +262,58 @@ async def _load_names(db_pool) -> Set[str]:
 
 
 # ---------------------------------------------------------------------------
+# Lessons from an AI account, such as Claude
+# ---------------------------------------------------------------------------
+
+_AI_ACCOUNT = "LOWER(COALESCE(u.profile_data->>'ai_dependent', '')) IN ('true', '1')"
+
+
+async def tag_ai_lessons(conn) -> None:
+    """Mark lessons that came from an AI account. The mark outlives the account.
+
+    Reads the account itself, so it covers every feature that queues a lesson.
+    """
+    await conn.execute(
+        f"""
+        INSERT INTO lesson_reviews (extraction_id, ai_source)
+        SELECT w.id, LEFT(LOWER(COALESCE(NULLIF(TRIM(u.profile_data->>'ai_model'), ''), 'ai')), 40)
+        FROM wisdom_extractions w
+        JOIN users u ON u.id = w.user_id
+        LEFT JOIN lesson_reviews r ON r.extraction_id = w.id
+        WHERE {_AI_ACCOUNT} AND r.ai_source IS NULL
+        ON CONFLICT (extraction_id) DO UPDATE SET ai_source = EXCLUDED.ai_source
+        """
+    )
+
+
+async def is_ai_account(db_pool, ref: str) -> bool:
+    """Whether a username, hardware id or user id belongs to an AI account."""
+    async with db_pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            f"""
+            SELECT EXISTS (
+                SELECT 1 FROM users u
+                WHERE (u.hardware_id = $1 OR u.username = $1 OR u.id::text = $1) AND {_AI_ACCOUNT}
+            )
+            """,
+            str(ref),
+        ))
+
+
+# An AI company's words may be saved as a note but never train a model. Memories
+# built from other memories after an AI lesson was shared may contain its text.
+NOT_FROM_AI_LESSON = """NOT EXISTS (
+    SELECT 1 FROM lesson_reviews r
+    WHERE r.ai_source IS NOT NULL AND r.approved_at IS NOT NULL
+      AND (c.crystal_text = r.approved_text OR (c.generation > 0 AND c.created_at >= r.approved_at))
+)"""
+NOT_AI_CLIENT = f"""NOT EXISTS (
+    SELECT 1 FROM users u
+    WHERE s.client_id::text IN (u.id::text, u.username, u.hardware_id) AND {_AI_ACCOUNT}
+)"""
+
+
+# ---------------------------------------------------------------------------
 # CoachN's queue
 # ---------------------------------------------------------------------------
 
@@ -326,12 +378,13 @@ async def list_pending_lessons(db_pool, limit: int = 10, offset: int = 0) -> Dic
     names = await _load_names(db_pool)
     try:
         async with db_pool.acquire() as conn:
+            await tag_ai_lessons(conn)
             total = await conn.fetchval(
                 f"SELECT COUNT(*) FROM wisdom_extractions w WHERE w.status = 'pending' AND {_REVIEWABLE}"
             )
             rows = await conn.fetch(
                 f"""
-                SELECT {_LESSON_COLUMNS}, r.explanation
+                SELECT {_LESSON_COLUMNS}, r.explanation, r.ai_source
                 FROM wisdom_extractions w
                 LEFT JOIN users u ON u.id = w.user_id
                 LEFT JOIN lesson_reviews r ON r.extraction_id = w.id
@@ -356,6 +409,7 @@ async def list_pending_lessons(db_pool, limit: int = 10, offset: int = 0) -> Dic
             "truncated": len(draft) > MAX_LESSON_CHARS,
             "explanation": r["explanation"],
             "source": r["source"] or "unknown",
+            "ai_source": r["ai_source"],
             "domain": r["domain"] or "clinical",
             "confidence": round(float(r["confidence"] or 0), 2),
             "learned_at": r["extracted_at"].isoformat() if r["extracted_at"] else None,
@@ -444,6 +498,7 @@ async def approve_lesson(
     eid = _parse_id(extraction_id)
     names = await _load_names(db_pool)
     async with db_pool.acquire() as conn:
+        await tag_ai_lessons(conn)
         row = await conn.fetchrow(
             f"""
             SELECT {_LESSON_COLUMNS} FROM wisdom_extractions w
