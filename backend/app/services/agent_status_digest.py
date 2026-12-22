@@ -481,6 +481,7 @@ class AgentStatusDigest:
             ("Coaching Mesh Engine", "coaching_mesh_engine"),
             ("Call Coaching Engine", "call_coaching_engine"),
             ("Assessment Engine", "assessment_engine"),
+            ("AI Session Monitor", "ai_session_monitor"),
         ]
         rows = []
         for name, attr in engines:

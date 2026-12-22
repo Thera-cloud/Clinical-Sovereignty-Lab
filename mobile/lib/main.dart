@@ -34,6 +34,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'shared_widgets.dart';
 import 'widgets/calendar_views.dart';
+import 'services/ai_session_end.dart';
 import 'services/device_shield.dart';
 import 'services/nevedal_flutter.dart';
 import 'config/app_config.dart';
@@ -1700,6 +1701,10 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
     if (!kIsWeb) {
       DeviceShield.instance.stopPeriodicChecks();
     }
+    endLittleNateChatIfAiDependent(
+      apiBase: defaultApiBaseUrl,
+      profile: widget.currentUserProfile,
+    );
     super.dispose();
   }
 

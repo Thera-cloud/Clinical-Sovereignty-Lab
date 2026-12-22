@@ -3078,6 +3078,20 @@ async def lifespan(app: FastAPI):
     except Exception as _thr_err:
         print(f"   ⚠️  ThriveCoachAgent init failed: {_thr_err}")
 
+    # QUANTUM-CRYSTAL-ARCH — AI session monitor (HoH + CoachN emails).
+    # ENABLE_AI_SESSION_MONITOR gates the cycle; the loop always starts.
+    _ai_session_monitor = None
+    try:
+        from app.services.ai_session_monitor import AiSessionMonitor
+        _ai_session_monitor = AiSessionMonitor.postgres(
+            db_pool, getattr(app.state, "notification_system", None)
+        )
+        await _ai_session_monitor.start()
+        app.state.ai_session_monitor = _ai_session_monitor
+        print("   ✅ AI session monitor started")
+    except Exception as _aim_err:
+        print(f"   ⚠️  AI session monitor init failed: {_aim_err}")
+
     # QUANTUM-CRYSTAL-ARCH — PGSDHeartbeatAgent (nightly baseline, primary-only)
     _pgsd_heartbeat_agent = None
     try:
@@ -3887,6 +3901,7 @@ async def lifespan(app: FastAPI):
         ("attunement_auditor", _attunement_auditor is not None),  # QUANTUM-CRYSTAL-ARCH
         ("nate_checkin_agent", _nate_checkin_agent is not None),
         ("thrive_agent", _thrive_agent is not None),  # QUANTUM-CRYSTAL-ARCH
+        ("ai_session_monitor", _ai_session_monitor is not None),  # QUANTUM-CRYSTAL-ARCH
         ("pgsd_heartbeat_agent", _pgsd_heartbeat_agent is not None),  # QUANTUM-CRYSTAL-ARCH
         ("pgsd_discernment_scorer", (os.environ.get("PGSD_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on")) or (_pgsd_discernment_scorer is not None)),  # QUANTUM-CRYSTAL-ARCH
         ("pgsd_field_engine", (os.environ.get("PGSD_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on")) or (_pgsd_field_engine is not None)),  # QUANTUM-CRYSTAL-ARCH
@@ -3982,6 +3997,13 @@ async def lifespan(app: FastAPI):
             await _thr_h.stop()
         except Exception as _thr_stop:
             print(f"   ⚠️  ThriveCoachAgent shutdown: {_thr_stop}")
+
+    _aim_h = getattr(app.state, "ai_session_monitor", None)  # QUANTUM-CRYSTAL-ARCH
+    if _aim_h:
+        try:
+            await _aim_h.stop()
+        except Exception as _aim_stop:
+            print(f"   ⚠️  AI session monitor shutdown: {_aim_stop}")
 
     # QUANTUM-CRYSTAL-ARCH — LN-Observer sweep stop
     _lnobs_h = getattr(app.state, "ln_observer_engine", None)
@@ -4678,6 +4700,11 @@ app.include_router(users)
 app.include_router(sessions_api.router)
 app.include_router(sessions_api.classroom_router)
 app.include_router(sessions_api.public_router)  # email one-click approve/decline (HMAC token auth)
+try:
+    from app.routers.ai_session_monitor_api import router as ai_session_monitor_router
+    app.include_router(ai_session_monitor_router)  # QUANTUM-CRYSTAL-ARCH
+except Exception as _aim_r_err:
+    print(f"   ⚠️  AI session monitor router failed: {_aim_r_err}")
 app.include_router(admin_api.router)
 app.include_router(admin_api.sse_router)
 app.include_router(admin_api.sse_client_router)
