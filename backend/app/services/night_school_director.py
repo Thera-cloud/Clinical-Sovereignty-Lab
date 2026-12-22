@@ -500,11 +500,17 @@ class NightSchoolDirector:
     def get_wisdom_for_prompt(self, categories: List[WisdomCategory] = None) -> str:
         """Get formatted wisdom for AI system prompt.
         
+        Only curriculum, principal-reviewed entries and entries CoachN approved.
+        
         SECURITY: All wisdom content is PII-scanned before inclusion in prompts
         to prevent therapy-specific PII from leaking into AI context.
         """
-        entries = self._wisdom_cache if not categories else [
-            e for e in self._wisdom_cache if e.category in categories and e.approved
+        entries = [
+            e for e in self._wisdom_cache
+            if e.approved
+            and (not categories or e.category in categories)
+            and (e.approved_by == "CoachN"
+                 or str(e.source or "").startswith(("curriculum", "principal_review")))
         ]
         
         # Group by category, with PII redaction on output
@@ -689,7 +695,7 @@ class NightSchoolDirector:
                     source_file=e.get('source_file'),
                     content=e['content'],
                     confidence=e.get('confidence', 0.5),
-                    approved=e.get('approved', True),
+                    approved=e.get('approved', False),
                     approved_by=e.get('approved_by'),
                     approved_at=datetime.fromisoformat(e['approved_at']) if e.get('approved_at') else None,
                     created_at=datetime.fromisoformat(e.get('created_at', datetime.now().isoformat())),
@@ -840,9 +846,13 @@ class NightSchoolDirector:
         note_id: str,
         approved_by: str,
         use_redacted: bool = True,
-        category: WisdomCategory = WisdomCategory.GENERAL
+        category: WisdomCategory = WisdomCategory.GENERAL,
+        approved_text: Optional[str] = None
     ) -> Tuple[bool, Optional[WisdomEntry]]:
-        """Approve a note and add to wisdom"""
+        """Approve a note and add ``approved_text`` to wisdom.
+        
+        Call it through lesson_approval, which checks that CoachN is approving.
+        """
         note = self.get_note(note_id)
         if not note:
             return False, None
@@ -855,7 +865,7 @@ class NightSchoolDirector:
         
         # Add to wisdom — ALWAYS use redacted version for the shared wisdom cache
         # to prevent user-specific therapy content from leaking to other contexts.
-        content = note.redacted_content if note.redacted_content else note.content
+        content = approved_text or note.redacted_content or note.content
         # Double-check: scan again in case redaction was incomplete
         if self.pii_detector.has_pii(content):
             content = self.pii_detector.redact(content)

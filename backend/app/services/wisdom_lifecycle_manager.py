@@ -1,14 +1,12 @@
 """
-Wisdom Lifecycle Manager — extraction queue → Night School + promoted crystals.
+Wisdom Lifecycle Manager — extraction queue → CoachN review → shared memory.
+
+Lessons wait here until CoachN decides. See lesson_approval.py for the gate.
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import logging
-import os
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -50,22 +48,6 @@ class WisdomLifecycleManager:
     def __init__(self, db_pool, night_school=None):
         self.db = db_pool
         self.night_school = night_school
-        self._night_school_lazy = None
-
-    def _ensure_night_school(self):
-        if self.night_school is not None:
-            return self.night_school
-        if self._night_school_lazy is not None:
-            return self._night_school_lazy
-        try:
-            from app.websocket.bridge_server import NightSchool
-
-            root = Path(os.environ.get("DATA_DIR", "/app/data")) / "Vaults"
-            self._night_school_lazy = NightSchool(root)
-        except Exception as e:
-            logger.warning("WisdomLifecycleManager: NightSchool unavailable: %s", e)
-            self._night_school_lazy = None
-        return self._night_school_lazy
 
     def _parse_user_uuid(self, user_id: Optional[str]) -> Optional[UUID]:
         if not user_id:
@@ -89,6 +71,10 @@ class WisdomLifecycleManager:
         Extract a wisdom entry from a therapeutic interaction.
         Sources include: sanctuary, coaching, assessment, session_summary,
         conversation, classroom.
+
+        The same text for the same client is queued once, whatever was decided
+        about it. Several features report one coach note, sometimes shortened or
+        without naming the client, and CoachN should be asked about it once.
         """
         if not self.db or not (content or "").strip():
             return None
@@ -97,8 +83,37 @@ class WisdomLifecycleManager:
         fid = self._parse_user_uuid(family_id)
         insight_type = f"wisdom_{(source or 'unknown')[:40]}"
         eff = float(confidence)
+        text = (content or "").strip()[:20000]
         try:
             async with self.db.acquire() as conn:
+                known = await conn.fetchrow(
+                    """
+                    SELECT id::text AS id, status, LENGTH(content) AS size, user_id
+                    FROM wisdom_extractions
+                    WHERE extracted_at > NOW() - INTERVAL '30 days'
+                      AND (status <> 'absorbed' OR absorbed_by = 'CoachN')
+                      AND (LEFT(content, 2000) = LEFT($1::text, 2000)
+                           OR content = 'Session notes: ' || LEFT($1::text, 500))
+                      AND COALESCE(user_id, $2::uuid) IS NOT DISTINCT FROM COALESCE($2::uuid, user_id)
+                    ORDER BY extracted_at ASC LIMIT 1
+                    """,
+                    text, uid,
+                )
+                if known:
+                    if known["status"] == "pending" and (
+                        len(text) > known["size"] or (uid and not known["user_id"])
+                    ):
+                        await conn.execute(
+                            """
+                            UPDATE wisdom_extractions
+                            SET content = CASE WHEN LENGTH($2::text) > LENGTH(content)
+                                               THEN $2::text ELSE content END,
+                                user_id = COALESCE(user_id, $3::uuid)
+                            WHERE id = $1::uuid AND status = 'pending'
+                            """,
+                            known["id"], text, uid,
+                        )
+                    return known["id"]
                 row = await conn.fetchrow(
                     """
                     INSERT INTO wisdom_extractions (
@@ -112,7 +127,7 @@ class WisdomLifecycleManager:
                     fid,
                     sid,
                     insight_type,
-                    (content or "").strip()[:20000],
+                    text,
                     eff,
                     (source or "unknown")[:64],
                     (domain or "clinical")[:64],
@@ -123,122 +138,33 @@ class WisdomLifecycleManager:
             logger.warning("extract_wisdom failed: %s", e)
             return None
 
-    def _learning_entry_id_after_add(self, ns, content: str) -> Optional[str]:
-        h = hashlib.md5(content.encode()).hexdigest()
-        p = ns.learnings_file
-        if not p.exists():
-            return None
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                learnings = json.load(f)
-        except Exception:
-            return None
-        if not isinstance(learnings, list):
-            return None
-        for e in reversed(learnings):
-            if isinstance(e, dict) and e.get("content_hash") == h:
-                return str(e.get("id")) if e.get("id") is not None else None
-        return None
-
     async def absorb_wisdom(
         self,
         extraction_id: str,
         absorbed_by: str = "system",
+        approver: Optional[Dict[str, Any]] = None,
+        approved_text: Optional[str] = None,
     ) -> bool:
         """
-        Absorb an extracted wisdom into the active knowledge base.
-        Promotes status to 'absorbed', pushes to Night School JSON,
-        creates a high-confidence crystal, updates row metadata.
+        Share a lesson. Works only with CoachN's signed-in profile and the text
+        CoachN approved; ``absorbed_by`` is a label and grants nothing.
         """
+        from app.services.lesson_approval import (
+            LessonApprovalDenied, LessonApprovalError, LessonReviewUnavailable, approve_lesson,
+        )
+
         if not self.db or not extraction_id:
             return False
         try:
-            eid = UUID(str(extraction_id).strip())
-        except (ValueError, TypeError):
-            return False
-
-        ns = self._ensure_night_school()
-        try:
-            async with self.db.acquire() as conn:
-                async with conn.transaction():
-                    row = await conn.fetchrow(
-                        """
-                        SELECT id, user_id, content, domain, source, confidence, status
-                        FROM wisdom_extractions
-                        WHERE id = $1
-                        FOR UPDATE
-                        """,
-                        eid,
-                    )
-                    if not row or (row["status"] or "").lower() != "pending":
-                        return False
-
-                    content = (row["content"] or "").strip()
-                    if not content:
-                        return False
-
-                    domain = (row["domain"] or "clinical")[:50]
-                    src_tag = (row["source"] or "wisdom")[:64]
-
-                    user_uuid = row["user_id"]
-                    user_ref: Optional[str] = None
-                    if user_uuid:
-                        user_ref = await conn.fetchval(
-                            """
-                            SELECT COALESCE(NULLIF(TRIM(hardware_id), ''), NULLIF(TRIM(username), ''), id::text)
-                            FROM users WHERE id = $1
-                            """,
-                            user_uuid,
-                        )
-
-                    night_entry_id: Optional[str] = None
-                    if ns:
-                        try:
-                            ns.add_learning(
-                                content=content[:4000],
-                                source=f"WISDOM_{src_tag}",
-                                filename=f"wisdom_{eid}.txt",
-                                category=domain[:128] if domain else "general",
-                            )
-                            night_entry_id = self._learning_entry_id_after_add(ns, content[:4000])
-                        except Exception as e:
-                            logger.warning("absorb_wisdom add_learning: %s", e)
-
-                    crystal_key: Optional[str] = None
-                    try:
-                        from app.websocket.crystal_recall_bridge import crystallize_wisdom_absorption
-
-                        crystal_key = await crystallize_wisdom_absorption(
-                            self.db,
-                            user_ref or "",
-                            content,
-                            domain=domain,
-                            extraction_id=str(eid),
-                            absorption_source=src_tag,
-                        )
-                    except Exception as e:
-                        logger.warning("absorb_wisdom crystal: %s", e)
-
-                    await conn.execute(
-                        """
-                        UPDATE wisdom_extractions
-                        SET status = 'absorbed',
-                            absorbed_at = NOW(),
-                            absorbed_by = $2,
-                            crystal_id = COALESCE($3, crystal_id),
-                            night_school_entry_id = COALESCE($4, night_school_entry_id),
-                            approved = TRUE
-                        WHERE id = $1
-                        """,
-                        eid,
-                        (absorbed_by or "system")[:256],
-                        crystal_key,
-                        night_entry_id,
-                    )
-                    return True
+            result = await approve_lesson(self.db, approver, extraction_id, approved_text)
+            return bool(result["approved"])
+        except LessonApprovalDenied:
+            logger.warning("absorb_wisdom refused: only CoachN can approve (asked by %s)", absorbed_by)
+        except (LessonApprovalError, LessonReviewUnavailable) as e:
+            logger.warning("absorb_wisdom not approved: %s", e)
         except Exception as e:
-            logger.warning("absorb_wisdom failed: %s", e)
-            return False
+            logger.warning("absorb_wisdom failed: %s", type(e).__name__)
+        return False
 
     async def reject_wisdom(
         self,
@@ -279,50 +205,58 @@ class WisdomLifecycleManager:
         if st not in ("pending", "absorbed", "rejected", "expired"):
             st = "pending"
         try:
+            from app.services.lesson_approval import _LESSON_COLUMNS, _client_of, _load_names, redact_draft
+
+            names = await _load_names(self.db)
             async with self.db.acquire() as conn:
                 rows = await conn.fetch(
-                    """
-                    SELECT id::text AS id, source, content, domain,
-                           user_id::text AS user_id, confidence, status,
-                           extracted_at, absorbed_at, absorbed_by,
-                           crystal_id, night_school_entry_id, rejection_reason
-                    FROM wisdom_extractions
-                    WHERE status = $1
-                    ORDER BY extracted_at ASC
+                    f"""
+                    SELECT {_LESSON_COLUMNS}, w.absorbed_at, w.absorbed_by,
+                           w.night_school_entry_id, w.rejection_reason
+                    FROM wisdom_extractions w
+                    LEFT JOIN users u ON u.id = w.user_id
+                    WHERE w.status = $1
+                    ORDER BY w.extracted_at ASC
                     LIMIT 500
                     """,
                     st,
                 )
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    d = dict(r)
-                    for k, v in list(d.items()):
-                        if hasattr(v, "isoformat"):
-                            d[k] = v.isoformat()
-                    out.append(d)
-                return out
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["content"] = redact_draft(d["content"], _client_of(r), names)
+                for private in ("user_id", "username", "hardware_id", "name"):
+                    d.pop(private, None)
+                for k, v in list(d.items()):
+                    if hasattr(v, "isoformat"):
+                        d[k] = v.isoformat()
+                out.append(d)
+            return out
         except Exception as e:
             logger.warning("get_extraction_queue failed: %s", e)
             return []
 
     async def auto_absorb_high_confidence(self) -> int:
         """
-        Auto-absorb pending extractions in two tiers (no change to extract_wisdom / absorb_wisdom).
+        Store aged lessons in the private memory of the client they came from.
 
-        Tier 1: confidence > 0.8 and age > 24h — high-confidence, treated as safe to absorb.
-        Tier 2: confidence >= 0.5, age > 72h, source in sanctuary/coaching/classroom/assessment —
-        therapeutic sources aged so implicit review window can pass; plain 'conversation'
-        at 0.5 is excluded and still needs manual review or higher confidence.
+        Approves nothing. The rows stay pending for CoachN, and rows without a
+        source client are left alone because they have no private owner. The age
+        and confidence tiers are the ones used when this job still approved.
         """
         if not self.db:
             return 0
         try:
+            from app.services.lesson_approval import keep_private_copy
+
             async with self.db.acquire() as conn:
                 rows = await conn.fetch(
                     """
-                    SELECT id::text AS id
+                    SELECT id::text AS id, user_id, content, domain, source, crystal_id
                     FROM wisdom_extractions
                     WHERE status = 'pending'
+                      AND user_id IS NOT NULL
+                      AND crystal_id IS NULL
                       AND (
                         (confidence > 0.8 AND extracted_at < NOW() - INTERVAL '24 hours')
                         OR (
@@ -337,11 +271,10 @@ class WisdomLifecycleManager:
                 )
             n = 0
             for r in rows:
-                eid = r["id"]
-                if await self.absorb_wisdom(eid, absorbed_by="auto_absorb_high_confidence"):
+                if await keep_private_copy(self.db, r):
                     n += 1
             if n:
-                logger.info("auto_absorb_high_confidence: absorbed %s row(s)", n)
+                logger.info("auto_absorb_high_confidence: %s lesson(s) stored privately, none shared", n)
             return n
         except Exception as e:
             logger.warning("auto_absorb_high_confidence failed: %s", e)

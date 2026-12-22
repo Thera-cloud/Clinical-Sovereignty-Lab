@@ -1817,7 +1817,18 @@ async def _promote_library_item(
         crystal_text = _build_principal_crystal_text(row)
         if not crystal_text:
             raise HTTPException(422, "need principal_response or nate_response")
+        from_coach = row["source_kind"] == "coach_dojo"
 
+    # A coach share can describe a client, so CoachN decides whether it is shared.
+    if from_coach:
+        from app.services.lesson_approval import submit_for_review
+
+        lesson_id = await submit_for_review(pool, "coach_dojo", crystal_text)
+        if not lesson_id:
+            raise HTTPException(503, "Could not add this to CoachN's lesson queue")
+        return {"status": "pending_coachn", "id": item_id, "lesson_id": lesson_id}
+
+    async with pool.acquire() as conn:
         def _cell(key: str) -> str:
             try:
                 v = row[key]
