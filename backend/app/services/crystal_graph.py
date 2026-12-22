@@ -535,6 +535,8 @@ class CrystalGraph:
 
         for cluster_ids in dense[:max_meta]:
             nodes = [self._nodes[nid] for nid in cluster_ids if nid in self._nodes]
+            # QUANTUM-CRYSTAL-ARCH: meta-crystals are shared, so private crystals stay out
+            nodes = [n for n in nodes if n.scope == "global" and not n.user_id]
             if len(nodes) < META_MIN_CLUSTER_SIZE:
                 continue
 
