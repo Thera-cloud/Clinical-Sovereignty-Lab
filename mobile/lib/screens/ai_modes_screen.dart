@@ -122,7 +122,7 @@ class _AIModesSelectorScreenState extends State<AIModesSelectorScreen> {
   }
 
   Map<String, String> get _authHeaders {
-    final token = widget.profile?['token']?.toString() ?? '';
+    final token = (widget.profile?['token'] ?? '').toString().trim();
     return {
       'Content-Type': 'application/json',
       if (token.isNotEmpty) 'Authorization': 'Bearer $token',
