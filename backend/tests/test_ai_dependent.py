@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -279,6 +280,7 @@ def test_cancel_revokes_login_and_clears_vault(monkeypatch):
     stored = vault_is_stored(registry["client_headtest"]["profile"], "claude")
     assert replaced is True
     assert blocked is True
+    assert ai.login_decision(entry["profile"], guardian_online=True) == "cancelled"
     assert hidden is True
     assert stored is False
     assert coach_change_blocked(entry["profile"]) is True
@@ -363,6 +365,67 @@ def test_sources_do_not_name_a_household_or_charge_card():
     assert "monthly_refill_sql" in agent
     assert "AI_DEPENDENT_COACH_LOCKED" in admin
     assert "lesson" not in (ROOT / "backend/app/services/ai_dependent.py").read_text(encoding="utf-8").lower()
+
+
+def test_access_lapses_after_twenty_days(monkeypatch):
+    registry, _owner, ok, _code, _info = _create(monkeypatch)
+    assert ok is True
+    _key, entry = _dependent(registry)
+    profile = entry["profile"]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert ai.login_decision(profile, guardian_online=False, now=start) == "lapsed"
+    assert ai.login_decision(profile, guardian_online=True, now=start) == "renew"
+    ai.stamp_joint_login(profile, now=start)
+    inside = start + timedelta(days=20) - timedelta(seconds=1)
+    outside = start + timedelta(days=20)
+    assert ai.access_lapsed(profile, now=inside) is False
+    assert ai.login_decision(profile, guardian_online=False, now=inside) == "ok"
+    assert ai.access_lapsed(profile, now=outside) is True
+    assert ai.login_decision(profile, guardian_online=False, now=outside) == "lapsed"
+    assert ai.login_decision(profile, guardian_online=True, now=outside) == "renew"
+    human = registry["client_headtest"]["profile"]
+    assert ai.login_decision(human, guardian_online=False, now=outside) == "ok"
+    assert "password" not in ai.LAPSE_MESSAGE.lower()
+    assert "incorrect" not in ai.LAPSE_MESSAGE.lower()
+    assert "lapsed" in ai.LAPSE_MESSAGE.lower()
+    assert "Head of Household" in ai.LAPSE_MESSAGE
+
+
+def test_joint_renewal_keeps_the_password(monkeypatch):
+    registry, _owner, ok, _code, _info = _create(monkeypatch)
+    assert ok is True
+    _key, entry = _dependent(registry)
+    before = entry["credentials"]["password"]
+    profile = entry["profile"]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    due = start + timedelta(days=20)
+    decision = ai.login_decision(profile, guardian_online=True, now=due)
+    if decision == "renew":
+        ai.stamp_joint_login(profile, now=due)
+    same = entry["credentials"]["password"] == before
+    stamped = profile.get("ai_link_renewed_at") == due.isoformat()
+    assert decision == "renew"
+    assert same is True
+    assert stamped is True
+    assert credential_replaced(before, entry["credentials"]["password"]) is False
+
+
+def test_bridge_refuses_lapsed_login_and_recover():
+    bridge = (ROOT / "backend/app/websocket/bridge_server.py").read_text(encoding="utf-8")
+    auth = bridge.split("def authenticate_user", 1)[1].split("\ndef ", 1)[0]
+    assert auth.find("verify_password(") < auth.find("login_decision(")
+    assert "AI_LINK_LAPSED" in auth
+    assert "stamp_joint_login" in auth
+    assert "recovery_refused" in bridge
+    assert "send_lapsed" in bridge
+    assert "end_if_lapsed" in bridge
+    module = (ROOT / "backend/app/services/ai_dependent_bridge.py").read_text(encoding="utf-8")
+    recover = module.split("def recovery_refused", 1)[1].split("\ndef ", 1)[0]
+    opened = module.split("def end_if_lapsed", 1)[1].split("\ndef ", 1)[0]
+    assert "stamp_joint_login" not in recover
+    assert "stamp_joint_login" not in opened
+    assert "LAPSE_MESSAGE" in module
+    assert "login_failed" not in module.split("async def _send_lapse", 1)[1].split("async def ", 1)[0]
 
 
 def test_coach_lock_accepts_json_profile():

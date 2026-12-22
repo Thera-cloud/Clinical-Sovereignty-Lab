@@ -2499,7 +2499,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         }
       }
       // C. Login Failed — show error, stay on screen (never navigate away)
-      else if (data['type'] == 'login_failed' || data['type'] == 'login_failure' || data['type'] == 'error') {
+      else if (data['type'] == 'login_failed' || data['type'] == 'login_failure' || data['type'] == 'error' || data['type'] == 'ai_link_lapsed') {
         final msg = (data['message'] ?? 'Login failed').toString();
         final errorCode = (data['error_code'] ?? '').toString();
         debugLog(">>> COACH LOGIN FAILED: $msg (code=$errorCode)");
@@ -6830,6 +6830,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
   // Login dialog state (shared with StatefulBuilder)
   void Function(void Function())? _dialogSetState;
   String _dialogError = '';
+  String _dialogLapseNotice = '';
   int _dialogRemainingAttempts = 5;
   int _dialogCooldownSeconds = 0;
   bool _dialogVerifying = false;
@@ -7437,6 +7438,22 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
             ),
           );
         }
+      } else if (data['type'] == 'ai_link_lapsed') {
+        if (mounted) {
+          final msg = (data['message'] ?? 'Access has lapsed. The Head of Household must renew.').toString();
+          setState(() => _isLoading = false);
+          if (_dialogSetState != null) {
+            _dialogLapseNotice = msg;
+            _dialogError = '';
+            _dialogVerifying = false;
+            try { _dialogSetState!(() {}); } catch (_) {}
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(msg),
+              duration: const Duration(seconds: 8),
+            ));
+          }
+        }
       } else if (data['type'] == 'login_failed') {
         if (mounted) {
           final errorCode = data['error_code'] ?? '';
@@ -7630,6 +7647,14 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_dialogLapseNotice.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      _dialogLapseNotice,
+                      style: const TextStyle(color: Color(0xFFE8D5A3), fontSize: 13),
+                    ),
+                  ),
                 TextField(controller: userCtrl, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: "IDENTITY", prefixIcon: Icon(Icons.fingerprint))),
                 const SizedBox(height: 10),
                 ValueListenableBuilder<double>(
@@ -7702,6 +7727,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
                   _lastExpectedRole = expectedRole;
                   _dialogVerifying = true;
                   _dialogError = '';
+                  _dialogLapseNotice = '';
                   setDialogState(() {});
                   _loginAttemptCounter += 1;
                   _channel?.sink.add(jsonEncode({
@@ -10729,7 +10755,7 @@ class _ReConsentScreenState extends State<ReConsentScreen> {
           nextScreen = NeuralInterfaceV2(currentUserProfile: profileWithToken, username: widget.username, password: widget.password);
         }
         Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => nextScreen), (r) => false);
-      } else if (data['type'] == 'login_failed') {
+      } else if (data['type'] == 'login_failed' || data['type'] == 'ai_link_lapsed') {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(data['message']?.toString() ?? 'Login failed. Please try again.'),

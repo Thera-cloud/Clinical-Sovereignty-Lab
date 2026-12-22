@@ -14,13 +14,18 @@ import hashlib
 import hmac
 import os
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from app.constants.tiers import TIER_TOP_TIER, normalize_tier
 from app.services.pii_cipher import encrypt_pii, decrypt_pii
 
 AI_DEPENDENT_MONTHLY_TOKENS = 500_000
+AI_LINK_WINDOW_DAYS = 20
+AI_LINK_RENEWED_AT = "ai_link_renewed_at"
+AI_LINK_EXPIRES_AT = "ai_link_expires_at"
+LAPSE_MESSAGE = "Access has lapsed. The Head of Household must renew."
+_AI_LINK_WINDOW = timedelta(days=AI_LINK_WINDOW_DAYS)
 REQUIRED_CONSENT_VERSION = "v13.1_2026"
 COACHN_USERNAME = "CoachN"
 COACHN_HARDWARE_ID = "COACH_COACHN_ID"
@@ -70,6 +75,65 @@ def login_blocked(profile: Any) -> bool:
     status = str(profile.get("ai_link_status") or "").strip().lower()
     account = str(profile.get("account_status") or "").strip()
     return status == "cancelled" or account == "AI_LINK_CANCELLED"
+
+
+def _as_utc(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def access_lapsed(profile: Any, now: Optional[datetime] = None) -> bool:
+    """True when an active AI link has no joint sign-in inside the last 20 days.
+
+    A cancelled link is not a lapse. A human account is not a lapse.
+    """
+    profile = _as_profile(profile)
+    if not is_ai_dependent(profile) or login_blocked(profile):
+        return False
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    renewed = _as_utc(profile.get(AI_LINK_RENEWED_AT))
+    if renewed is None:
+        return True
+    return (now - renewed) >= _AI_LINK_WINDOW
+
+
+def login_decision(profile: Any, *, guardian_online: bool, now: Optional[datetime] = None) -> str:
+    """ok, cancelled, lapsed, or renew.
+
+    renew means the Head of Household is signed in and this login may stamp
+    a new 20 days. It does not change the password.
+    """
+    profile = _as_profile(profile)
+    if not is_ai_dependent(profile):
+        return "ok"
+    if login_blocked(profile):
+        return "cancelled"
+    if access_lapsed(profile, now):
+        return "renew" if guardian_online else "lapsed"
+    return "ok"
+
+
+def stamp_joint_login(profile: Any, now: Optional[datetime] = None) -> Any:
+    """Record the joint sign-in. The stored password is left alone."""
+    profile = _as_profile(profile)
+    if not isinstance(profile, dict):
+        return profile
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
+    profile[AI_LINK_RENEWED_AT] = now.isoformat()
+    profile[AI_LINK_EXPIRES_AT] = (now + _AI_LINK_WINDOW).isoformat()
+    return profile
 
 
 def coach_change_blocked(profile: Any) -> bool:

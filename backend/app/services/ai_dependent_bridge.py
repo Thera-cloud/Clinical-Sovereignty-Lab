@@ -9,6 +9,8 @@ import logging
 from typing import Any, Dict, Mapping, Tuple
 
 from app.services.ai_dependent import (
+    LAPSE_MESSAGE,
+    access_lapsed,
     open_stored_secret,
     plan_cancel,
     plan_create,
@@ -166,6 +168,87 @@ def _after_create(bridge, info: Mapping[str, Any]) -> None:
         )
     except Exception:
         logger.warning("ai dependent audit mark skipped user=%s", username)
+
+
+def guardian_signed_in(profile: Mapping[str, Any]) -> bool:
+    """True when the Head of Household has their own live Sanctuary session."""
+    guardian = str(profile.get("guardian_id") or profile.get("head_of_household_id") or "")
+    if not guardian:
+        return False
+    bridge = _bridge()
+    if guardian in bridge.connected_clients:
+        return True
+    import datetime
+    now = datetime.datetime.now()
+    for entry in list(bridge.ACTIVE_TOKENS.values()):
+        if not isinstance(entry, dict):
+            continue
+        expires = entry.get("expires")
+        if expires is not None and expires < now:
+            continue
+        token_profile = entry.get("profile") or {}
+        if isinstance(token_profile, dict) and token_profile.get("hardware_id") == guardian:
+            return True
+    return False
+
+
+def _profile_for(bridge, *, hardware_id: str = "", username: str = ""):
+    registry = bridge.load_registry()
+    if not isinstance(registry, dict):
+        return None
+    for entry in registry.values():
+        if not isinstance(entry, dict):
+            continue
+        profile = entry.get("profile")
+        if not isinstance(profile, dict):
+            continue
+        if hardware_id and profile.get("hardware_id") == hardware_id:
+            return profile
+        creds = entry.get("credentials") or {}
+        stored = profile.get("username") or creds.get("username") or ""
+        if username and str(stored).lower() == username.lower():
+            return profile
+    return None
+
+
+async def _send_lapse(websocket) -> None:
+    import json
+    await websocket.send(json.dumps({
+        "type": "ai_link_lapsed",
+        "error_code": "AI_LINK_LAPSED",
+        "message": LAPSE_MESSAGE,
+    }))
+
+
+async def send_lapsed(websocket, username: str) -> None:
+    """Refuse a login without changing the password, and end open sessions."""
+    bridge = _bridge()
+    profile = _profile_for(bridge, username=str(username or ""))
+    await _send_lapse(websocket)
+    hardware_id = str((profile or {}).get("hardware_id") or "")
+    _drop_sessions(bridge, hardware_id)
+
+
+async def recovery_refused(websocket, session_data: Mapping[str, Any]) -> bool:
+    """Refuse session_recover after 20 days. This is not a renewal."""
+    bridge = _bridge()
+    hardware_id = str((session_data or {}).get("hardware_id") or "")
+    profile = _profile_for(bridge, hardware_id=hardware_id)
+    if profile is None or not access_lapsed(profile):
+        return False
+    await _send_lapse(websocket)
+    _drop_sessions(bridge, hardware_id)
+    return True
+
+
+async def end_if_lapsed(websocket, profile: Mapping[str, Any]) -> bool:
+    """End an already-open AI session once the 20 days have passed."""
+    if not access_lapsed(profile):
+        return False
+    bridge = _bridge()
+    await _send_lapse(websocket)
+    _drop_sessions(bridge, str(profile.get("hardware_id") or ""))
+    return True
 
 
 def _drop_sessions(bridge, hardware_id: str) -> None:

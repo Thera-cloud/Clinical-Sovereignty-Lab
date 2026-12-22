@@ -3623,9 +3623,15 @@ def authenticate_user(username: str, password: str, expected_role: str = None) -
         return None, "INVALID_PASSWORD"
     
     p = target.get("profile", {})
-    from app.services.ai_dependent import login_blocked
-    if login_blocked(p):
+    from app.services.ai_dependent import login_decision, stamp_joint_login
+    from app.services.ai_dependent_bridge import guardian_signed_in
+    _gate = login_decision(p, guardian_online=guardian_signed_in(p))  # QUANTUM-CRYSTAL-ARCH
+    if _gate == "cancelled":
         return None, "AI_LINK_CANCELLED"
+    if _gate == "lapsed":
+        return None, "AI_LINK_LAPSED"
+    if _gate == "renew":
+        stamp_joint_login(p)
 
     if p.get("account_status") == "DELETED":
         return None, "ACCOUNT_DELETED"
@@ -13580,6 +13586,12 @@ async def handle_client(websocket, path=None):
                 print(f">>> [ERROR] Bad JSON from {uid or 'unauthenticated'}: {e}")
                 continue
 
+            # QUANTUM-CRYSTAL-ARCH — a lapsed AI link cannot keep an open session
+            if t != "login_request" and current_profile:
+                from app.services.ai_dependent_bridge import end_if_lapsed
+                if await end_if_lapsed(websocket, current_profile):
+                    continue
+
             # SOVEREIGN-VOICE — app-level heartbeat (WsManager sends ping, bridge replies pong)
             if t == "ping":
                 await websocket.send(json.dumps({"type": "pong"}))
@@ -13601,6 +13613,9 @@ async def handle_client(websocket, path=None):
             if t == "session_recover" and _recover_session:
                 _sd = _recover_session(d.get("recovery_token", ""))
                 if _sd:
+                    from app.services.ai_dependent_bridge import recovery_refused
+                    if await recovery_refused(websocket, _sd):
+                        continue  # QUANTUM-CRYSTAL-ARCH
                     uid = _sd["hardware_id"]
                     await websocket.send(json.dumps({"type": "session_recovered", "profile": _sd}))
                     for _bm in (_get_buffered(uid) if _get_buffered else []):
@@ -14371,6 +14386,10 @@ async def handle_client(websocket, path=None):
                     except Exception as e:
                         print(f">>> [METRICS SNAPSHOT ERROR] {e}")
                 else:
+                    if res == "AI_LINK_LAPSED":
+                        from app.services.ai_dependent_bridge import send_lapsed
+                        await send_lapsed(websocket, d.get("username"))
+                        continue  # QUANTUM-CRYSTAL-ARCH
                     # Map internal error codes to user-friendly messages
                     _expected = d.get("expected_role", "")
                     _portal_hints = {
