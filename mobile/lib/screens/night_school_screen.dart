@@ -10,6 +10,7 @@ import 'package:file_picker/file_picker.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import '../config/app_config.dart';
+import 'night_school_lessons_tab.dart';
 
 // =============================================================================
 // DESIGN TOKENS
@@ -53,6 +54,11 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
       'Authorization': 'Bearer ${widget.profile!['token']}',
   };
 
+  // Display only. The server checks CoachN's account on every request.
+  bool get _isCoachN =>
+      widget.profile?['username'] == 'CoachN' &&
+      '${widget.profile?['role'] ?? ''}'.toUpperCase() == 'COACH';
+
   // Wisdom Entries tab
   List<Map<String, dynamic>> _wisdomEntries = [];
   String _searchQuery = '';
@@ -75,7 +81,7 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: _isCoachN ? 4 : 3, vsync: this);
     _loadAllData();
   }
 
@@ -388,16 +394,18 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
           indicatorColor: _Design.gold,
           labelColor: _Design.gold,
           unselectedLabelColor: _Design.textSecondary,
-          tabs: const [
-            Tab(text: 'Wisdom Entries'),
-            Tab(text: 'Curriculum Status'),
-            Tab(text: 'Training Progress'),
+          tabs: [
+            if (_isCoachN) const Tab(text: 'Lessons'),
+            const Tab(text: 'Wisdom Entries'),
+            const Tab(text: 'Curriculum Status'),
+            const Tab(text: 'Training Progress'),
           ],
         ),
       ),
       body: TabBarView(
         controller: _tabController,
         children: [
+          if (_isCoachN) NightSchoolLessonsTab(baseUrl: _baseUrl, headers: _authHeaders),
           _buildWisdomTab(),
           _buildCurriculumTab(),
           _buildTrainingTab(),
@@ -631,7 +639,12 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
               fontSize: 13,
             ),
           ),
-          if (!approved) ...[
+          if (!approved && !_isCoachN) ...[
+            const SizedBox(height: 12),
+            const Text('Waiting for CoachN to approve',
+                style: TextStyle(color: _Design.textSecondary, fontSize: 12)),
+          ],
+          if (!approved && _isCoachN) ...[
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
@@ -818,7 +831,7 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
               ),
             ),
           ],
-          if (!isCurrent) ...[
+          if (!isCurrent && _isCoachN) ...[
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
