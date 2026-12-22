@@ -2303,7 +2303,20 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
                     onLogout: () => _wsCh?.sink.close(),
                   ),
                 ),
-              );
+              ).then((result) {
+                if (result is Map && result['memoryPush'] is List) {
+                  final entries = (result['memoryPush'] as List)
+                      .whereType<Map>()
+                      .map((e) => Map<String, dynamic>.from(e))
+                      .toList();
+                  if (entries.isNotEmpty) {
+                    _wsCh?.sink.add(jsonEncode({
+                      'type': 'memory_push_to_nate',
+                      'entries': entries,
+                    }));
+                  }
+                }
+              });
             },
           ),
           IconButton(

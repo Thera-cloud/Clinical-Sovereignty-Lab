@@ -44,7 +44,7 @@ def test_flutter_web_semantics_labels():
     assert "Send message" in chat
     assert "Theraworld legend" in chat
     intake = INTAKE.read_text(encoding="utf-8")
-    assert "Theraworld intake answer" in intake
+    assert "Your intake answer" in intake
     assert "Send intake answer" in intake
     image = IMAGE.read_text(encoding="utf-8")
     assert "Theraworld image" in image

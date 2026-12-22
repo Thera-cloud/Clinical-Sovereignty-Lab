@@ -6139,6 +6139,28 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                             }
                             if (mounted) _checkSseIntake();
                             if (result is Map &&
+                                result['memoryPush'] is List &&
+                                mounted) {
+                              final entries = (result['memoryPush'] as List)
+                                  .whereType<Map>()
+                                  .map((e) => Map<String, dynamic>.from(e))
+                                  .toList();
+                              if (entries.isNotEmpty) {
+                                _wsSend(jsonEncode({
+                                  'type': 'memory_push_to_nate',
+                                  'entries': entries,
+                                }));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Those conversations were sent to Nate.',
+                                    ),
+                                    backgroundColor: Color(0xFFC9A962),
+                                    duration: Duration(seconds: 4),
+                                  ),
+                                );
+                              }
+                            } else if (result is Map &&
                                 result['askNateMessage'] != null &&
                                 mounted) {
                               _chatController.text =

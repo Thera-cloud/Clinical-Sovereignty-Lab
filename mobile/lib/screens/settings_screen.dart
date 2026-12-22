@@ -3650,10 +3650,14 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                 _actionRow(Icons.auto_awesome, 'Weekly Brief', 'Your personalized wellness check-in', () {
               _showWeeklyBrief();
             }),
-            _actionRow(Icons.history, 'Memory Search', 'Search past conversations with Nate', () {
-              Navigator.push(context, MaterialPageRoute(
+            _actionRow(Icons.history, 'Memory Search', 'Search past conversations with Nate', () async {
+              final result = await Navigator.push(context, MaterialPageRoute(
                 builder: (_) => SecureSearchScreen(profile: _profile),
               ));
+              if (!mounted) return;
+              if (result is Map && result['push_entries'] is List) {
+                Navigator.pop(context, {'memoryPush': result['push_entries']});
+              }
             }),
               if (!isNativeIOS && !profileIsAiDependent(_profile))
                 _actionRow(Icons.assignment_outlined, 'Personal Intake', 'Saved to your record. Nate uses section 1 plus your self-reported history; address and emergency contacts stay coach-only.', () {

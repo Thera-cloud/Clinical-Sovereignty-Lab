@@ -145,6 +145,48 @@ class _SecureSearchScreenState extends State<SecureSearchScreen>
   // ===========================================================================
   // BROWSE TAB
   // ===========================================================================
+  Future<List<Map<String, dynamic>>> _loadChapter(String sessionKey) async {
+    final hwId = (widget.profile['hardware_id'] ?? '').toString();
+    if (hwId.isEmpty || _token == null || sessionKey.isEmpty) return [];
+    final url =
+        '${AppConfig.apiBaseUrl}/api/client/memory/session/$hwId?session_key=${Uri.encodeComponent(sessionKey)}';
+    final resp = await http.get(
+      Uri.parse(url),
+      headers: {'Authorization': 'Bearer $_token'},
+    ).timeout(const Duration(seconds: 20));
+    if (resp.statusCode != 200) return [];
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final session = data['session'];
+    if (session is! Map) return [];
+    return (session['entries'] as List?)
+            ?.map((e) => Map<String, dynamic>.from(e as Map))
+            .toList() ??
+        [];
+  }
+
+  Future<void> _openChapter(int index) async {
+    final session = _sessions[index];
+    final already = session['lite'] != true &&
+        ((session['entries'] as List?)?.isNotEmpty ?? false);
+    setState(() {
+      _expandedSession = _expandedSession == index ? null : index;
+      _expandedBrowseEntry = null;
+    });
+    if (_expandedSession != index || already) return;
+    final key = (session['session_key'] ?? '').toString();
+    try {
+      final entries = await _loadChapter(key);
+      if (!mounted || entries.isEmpty) return;
+      setState(() {
+        _sessions[index] = {
+          ...session,
+          'entries': entries,
+          'lite': false,
+        };
+      });
+    } catch (_) {}
+  }
+
   Future<void> _loadSessions() async {
     final hwId = (widget.profile['hardware_id'] ?? '').toString();
     if (hwId.isEmpty || _token == null) {
@@ -155,7 +197,7 @@ class _SecureSearchScreenState extends State<SecureSearchScreen>
     setState(() { _isBrowseLoading = true; _browseError = null; });
 
     try {
-      final url = '${AppConfig.apiBaseUrl}/api/client/memory/sessions/$hwId';
+      final url = '${AppConfig.apiBaseUrl}/api/client/memory/sessions/$hwId?lite=1';
       final resp = await http.get(
         Uri.parse(url),
         headers: {'Authorization': 'Bearer $_token'},
@@ -510,10 +552,7 @@ class _SecureSearchScreenState extends State<SecureSearchScreen>
       child: Column(children: [
         InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () => setState(() {
-            _expandedSession = isExpanded ? null : index;
-            _expandedBrowseEntry = null;
-          }),
+          onTap: () => _openChapter(index),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Row(children: [
@@ -566,7 +605,14 @@ class _SecureSearchScreenState extends State<SecureSearchScreen>
                 SizedBox(
                   height: 30,
                   child: TextButton.icon(
-                    onPressed: () => _copySessionTranscript(date, entries),
+                    onPressed: () async {
+                      var full = entries;
+                      if (session['lite'] == true) {
+                        full = await _loadChapter((session['session_key'] ?? '').toString());
+                      }
+                      if (!mounted || full.isEmpty) return;
+                      _copySessionTranscript(date, full);
+                    },
                     icon: const Icon(Icons.copy_all, size: 14, color: _Design.gold),
                     label: const Text('Copy Transcript',
                       style: TextStyle(color: _Design.gold, fontSize: 11, fontWeight: FontWeight.w600)),

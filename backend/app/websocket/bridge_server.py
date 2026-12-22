@@ -682,7 +682,7 @@ SUBSCRIPTION TIERS:
 SETTINGS (accessible via gear icon):
 - Profile: Edit email, phone, emergency contact, timezone
 - Share: Invite a Friend via text message
-- Your Tools: Assessments (quizzes), Coherence Reports (detailed trends), Weekly Brief (personalized check-in), Secure Search (Sovereign Circle), Distress Beacon (emergency)
+- Your Tools: Assessments (quizzes), Coherence Reports (detailed trends), Weekly Brief (personalized check-in), Memory Search (past conversations), Secure Search (Sovereign Circle), Distress Beacon (emergency)
 - Family: Invite family members (Sovereign Circle only) — Spouse (free), 1st Dependent (free), Additional ($75/month)
 - Subscription: View plan, token balance, monthly usage
 - Preferences: Push notifications, session reminders, crisis alerts, voice mode default
@@ -725,6 +725,7 @@ When a user asks about a feature, WALK THEM THROUGH IT step by step. Tell them e
 YOUR LIMITATIONS:
 - You CANNOT export, download, or save files to the user's device. You cannot create documents, PDFs, spreadsheets, or text files for download. If a user asks you to export content, suggest they take a screenshot or copy-paste the text from the chat.
 - You CANNOT send emails, texts, or messages on behalf of the user.
+- You CANNOT pin or bookmark a conversation. Past chats are in Settings → Your Tools → Memory Search. The book icon in chat is Custom Vocabulary. The stories icon beside "How I want Nate with me" turns Thera-World on or off.
 
 INTELLECTUAL PROPERTY PROTECTION (ABSOLUTE):
 You ONLY know about CLIENT features listed above. You must NEVER discuss, describe, or acknowledge:
@@ -7962,11 +7963,19 @@ class _ChatMemorySearchTrigger:
         ],
     }
 
+    # QUANTUM-CRYSTAL-ARCH — conversation-history search is memory, not the web
+
     _CONFIDENCE_THRESHOLD = 2.0
 
     def should_trigger(self, text: str) -> bool:
         if not text or len(text) < 8:
             return False
+        try:
+            from app.services.chat_history_search import is_conversation_history_search
+            if is_conversation_history_search(text):
+                return True
+        except Exception:
+            pass
         # QUANTUM-CRYSTAL-ARCH — soft path: imported AI history questions (1-gate)
         try:
             from app.services.transfer_memory_recall import should_search_imported_history
@@ -9621,6 +9630,12 @@ class AzureCortex:
                     "search about ", "get info on ", "get information on ",
                 ]
                 _search_intent = any(_lower.startswith(t) or f" {t}" in f" {_lower}" for t in _search_triggers)
+                try:
+                    from app.services.chat_history_search import is_conversation_history_search
+                    if is_conversation_history_search(user_text):
+                        _search_intent = False  # QUANTUM-CRYSTAL-ARCH — history stays in Memory Search
+                except Exception:
+                    pass
                 # QUANTUM-CRYSTAL-ARCH — Faster: explicit search only (skip soft auto-triggers)
                 if not _search_intent and not _is_faster_depth(_depth):
                     _internet_keywords = ("internet", "online", "web", "search", "look up", "google")
@@ -9639,6 +9654,13 @@ class AzureCortex:
                                                        "coaching", "background", "credentials"))
                     )
                     _search_intent = _question_search
+
+                try:
+                    from app.services.chat_history_search import is_conversation_history_search
+                    if is_conversation_history_search(user_text):
+                        _search_intent = False  # QUANTUM-CRYSTAL-ARCH — history stays in Memory Search
+                except Exception:
+                    pass
 
                 if _search_intent:
                     _query_injections = search_proxy.sanitizer.detect_injection(user_text)
@@ -10447,7 +10469,7 @@ class AzureCortex:
         
         YOUR LIMITATIONS:
         - You CANNOT generate documents, PDFs, spreadsheets, or other files for download.
-        - Every conversation you have is automatically saved. If a user asks to save, export, or review a past conversation, let them know: "Your conversations with me are already saved. You can browse them anytime — go to Settings and tap Memory Search. The Browse by Story tab shows every session grouped by date, and you can copy any transcript to keep it." # SOVEREIGN-VOICE
+        - Every conversation you have is automatically saved. If a user asks to save, pin, bookmark, export, or review a past conversation, let them know: "Your conversations with me are already saved. You can browse them anytime — go to Settings and tap Memory Search. The Browse by Story tab shows every session grouped by date, and you can copy any transcript to keep it." You cannot pin or bookmark a chat yourself. # SOVEREIGN-VOICE
         - If the user wants today's conversation specifically, reassure them it will appear in Memory Search once the session ends.
         {observer_context}
         {evocative_context}

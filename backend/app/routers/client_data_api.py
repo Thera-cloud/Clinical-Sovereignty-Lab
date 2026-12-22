@@ -149,11 +149,50 @@ def _search_memory_json(hw_id: str, query: str, limit: int) -> dict:
     return {"query": query, "total_matches": len(matches), "results": matches[:limit]}
 
 
+def _lite_sessions(payload: dict) -> dict:
+    """Drop full turn text so Browse by Story can open without a multi-megabyte body."""
+    sessions = []
+    for session in payload.get("sessions") or []:
+        entries = []
+        for entry in session.get("entries") or []:
+            user = str(entry.get("user") or "")
+            ai = str(entry.get("ai") or "")
+            entries.append({
+                "timestamp": entry.get("timestamp") or "",
+                "user": user[:160] + ("..." if len(user) > 160 else ""),
+                "ai": ai[:160] + ("..." if len(ai) > 160 else ""),
+            })
+        slim = dict(session)
+        slim["entries"] = entries
+        slim["lite"] = True
+        sessions.append(slim)
+    out = dict(payload)
+    out["sessions"] = sessions
+    out["lite"] = True
+    return out
+
+
+@router.get("/memory/session/{hw_id}")
+async def memory_session_chapter(
+    hw_id: str,
+    session_key: str,
+    request: Request = None,
+    _user: dict = Depends(_require_auth),
+):
+    """Full turns for one Browse by Story chapter."""
+    payload = await memory_sessions(hw_id, request, _user, lite=False)
+    for session in payload.get("sessions") or []:
+        if str(session.get("session_key") or "") == session_key:
+            return {"session": session, "lite": False}
+    return {"session": None, "lite": False}
+
+
 @router.get("/memory/sessions/{hw_id}")
 async def memory_sessions(
     hw_id: str,
     request: Request = None,
     _user: dict = Depends(_require_auth),
+    lite: bool = False,
 ):
     """
     Return memory entries grouped by session/date as story chapters.
@@ -212,11 +251,13 @@ async def memory_sessions(
                 })
 
             result.reverse()
-            return {"sessions": result, "total_sessions": len(result)}
+            payload = {"sessions": result, "total_sessions": len(result)}
+            return _lite_sessions(payload) if lite else payload
         except Exception as e:
             logger.warning("memory_sessions PG failed, falling back to JSON: %s", e)
 
-    return _sessions_from_json(hw_id)
+    payload = _sessions_from_json(hw_id)
+    return _lite_sessions(payload) if lite else payload
 
 
 def _sessions_from_json(hw_id: str) -> dict:
