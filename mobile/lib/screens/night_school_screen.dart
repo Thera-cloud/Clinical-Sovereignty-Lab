@@ -47,10 +47,12 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
   late TabController _tabController;
   String _baseUrl = AppConfig.apiBaseUrl;
 
+  String get _sessionToken =>
+      (widget.profile?['token'] ?? '').toString().trim();
+
   Map<String, String> get _authHeaders => {
     'Content-Type': 'application/json',
-    if ((widget.profile?['token'] ?? '').toString().isNotEmpty)
-      'Authorization': 'Bearer ${widget.profile!['token']}',
+    if (_sessionToken.isNotEmpty) 'Authorization': 'Bearer $_sessionToken',
   };
 
   // Wisdom Entries tab
@@ -306,7 +308,7 @@ class _NightSchoolScreenState extends State<NightSchoolScreen>
 
       final uri = Uri.parse('${AppConfig.apiBaseUrl}/api/night-school/curriculum/upload');
       final request = http.MultipartRequest('POST', uri);
-      final token = (widget.profile?['token'] ?? '').toString();
+      final token = _sessionToken;
       if (token.isNotEmpty) request.headers['Authorization'] = 'Bearer $token';
       request.fields['category'] = 'general';
       request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: file.name));

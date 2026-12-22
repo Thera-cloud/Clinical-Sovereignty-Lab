@@ -4546,10 +4546,29 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
     } catch (_) {}
   }
 
+  /// Login token lives beside the profile, not in the bridge `get_profile`
+  /// payload. Reattach it after a refresh so child screens can authorize.
+  String _coachSessionToken() {
+    final current = (_profile['token'] ?? '').toString().trim();
+    if (current.isNotEmpty) return current;
+    return (widget.profile['token'] ?? '').toString().trim();
+  }
+
+  Map<String, dynamic> _profileWithSessionToken() {
+    final copy = Map<String, dynamic>.from(_profile);
+    final token = _coachSessionToken();
+    if (token.isNotEmpty) copy['token'] = token;
+    return copy;
+  }
+
   void _applyRefreshedProfile(Map<String, dynamic> p) {
     if (!mounted) return;
+    final sessionToken = _coachSessionToken();
     setState(() {
       _profile = Map<String, dynamic>.from(p);
+      if (sessionToken.isNotEmpty) {
+        _profile['token'] = sessionToken;
+      }
       _emailCtrl.text = (_profile['email'] ?? _emailCtrl.text).toString();
       _phoneCtrl.text = (_profile['phone'] ?? _phoneCtrl.text).toString();
       _emergencyCtrl.text = (_profile['emergency_contact'] ?? _emergencyCtrl.text).toString();
@@ -5857,7 +5876,7 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
               const SizedBox(height: 12),
               RestorePurchasesButton(
                 userId: (_profile['username'] ?? '').toString(),
-                authToken: (_profile['token'] ?? '').toString(),
+                authToken: _coachSessionToken(),
               ),
             ],
           ]),
@@ -5956,13 +5975,13 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
           _settingsCard([
             _actionRow(Icons.school, 'Night School', 'Wisdom entries, curriculum & training', () {
               Navigator.push(context, MaterialPageRoute(
-                builder: (_) => NightSchoolScreen(profile: _profile),
+                builder: (_) => NightSchoolScreen(profile: _profileWithSessionToken()),
               ));
             }),
             if (!isNativeIOS)
               _actionRow(Icons.psychology_alt, 'AI Modes', 'Tri-Corder, Archivist, Guardian, Supervisor, Editor', () {
                 Navigator.push(context, MaterialPageRoute(
-                  builder: (_) => AIModesSelectorScreen(sessionId: 'coach_session', profile: _profile),
+                  builder: (_) => AIModesSelectorScreen(sessionId: 'coach_session', profile: _profileWithSessionToken()),
                 ));
               }),
           ]),
