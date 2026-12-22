@@ -133,6 +133,11 @@ def resolve_feature_entitlement(
     """
     role = (profile.get("role") or "").upper()
     own_r = tc.tier_rank(_billing_norm(profile))
+    from app.services.ai_dependent import is_ai_dependent
+    if is_ai_dependent(profile):
+        # QUANTUM-CRYSTAL-ARCH — Inner Chamber band, no household inheritance.
+        std = tc.tier_rank(tc.TIER_STANDARD)
+        return "STANDARD", own_r, std, None
     fid = (profile.get("family_id") or "").strip()
 
     if role in ("COACH", "ADMIN") or not fid:

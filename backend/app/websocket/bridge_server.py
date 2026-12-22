@@ -2405,6 +2405,21 @@ class ConnectionRateLimiter:
         return True
 
 
+def _public_profile(profile):
+    # QUANTUM-CRYSTAL-ARCH: drop the AI-dependent vault before a client payload.
+    try:
+        from app.services.ai_dependent import public_profile
+        return public_profile(profile)
+    except Exception:
+        return profile
+
+def _ai_coach_locked(profile) -> bool:
+    try:
+        from app.services.ai_dependent import coach_change_blocked
+        return coach_change_blocked(profile)
+    except Exception:
+        return False
+
 def _store_token(token: str, profile: dict):
     """Store a token with expiry — in-memory AND schedule async Redis write."""
     ACTIVE_TOKENS[token] = {
@@ -2416,7 +2431,7 @@ def _store_token(token: str, profile: dict):
     try:
         loop = asyncio.get_event_loop()
         if loop.is_running():
-            loop.create_task(_store_token_redis(token, profile))
+            loop.create_task(_store_token_redis(token, _public_profile(profile)))
     except Exception:
         pass
     _prune_expired_tokens()
@@ -3608,7 +3623,10 @@ def authenticate_user(username: str, password: str, expected_role: str = None) -
         return None, "INVALID_PASSWORD"
     
     p = target.get("profile", {})
-    
+    from app.services.ai_dependent import login_blocked
+    if login_blocked(p):
+        return None, "AI_LINK_CANCELLED"
+
     if p.get("account_status") == "DELETED":
         return None, "ACCOUNT_DELETED"
     # QUANTUM-CRYSTAL-ARCH: a declined coach stays pending and cannot enter.
@@ -4406,6 +4424,12 @@ def _ensure_hoh_family_id(hoh_hardware_id: str, registry: dict) -> str:
 
 async def create_dependent_account(guardian_id: str, data: dict) -> Tuple[bool, str]:
     """Create a dependent/child account linked to guardian"""
+    from app.services.ai_dependent import is_ai_dependent, request_is_ai_dependent
+    # QUANTUM-CRYSTAL-ARCH — AI dependents never enter the human billing path.
+    if request_is_ai_dependent(data):
+        from app.services.ai_dependent_bridge import create_ai_dependent_for_guardian
+        _ok, _code, _skip = await create_ai_dependent_for_guardian(guardian_id, data)
+        return _ok, _code
     username = data.get("username")
     registry = load_registry()
     
@@ -4439,6 +4463,7 @@ async def create_dependent_account(guardian_id: str, data: dict) -> Tuple[bool, 
         1 for v in registry.values()
         if v.get("profile", {}).get("family_id") == fam_id
         and v.get("profile", {}).get("hardware_id") != guardian_id
+        and not is_ai_dependent(v.get("profile"))
     )
     if existing_count >= max_members:
         return False, f"FAMILY_LIMIT_REACHED:{max_members}"
@@ -4493,6 +4518,7 @@ async def create_dependent_account(guardian_id: str, data: dict) -> Tuple[bool, 
                 (v.get("profile", {}).get("family_role") or "").upper() == "DEPENDENT"
                 or v.get("profile", {}).get("tier") == "DEPENDENT"
             )
+            and not is_ai_dependent(v.get("profile"))
         )
         if _dep_count >= 1:
             return False, "DEPENDENT_REQUIRES_PAYMENT"
@@ -14278,7 +14304,7 @@ async def handle_client(websocket, path=None):
                         await _attach_dojos(res, db_pool)
                     except Exception as _ad_err:
                         print(f">>> [DOJO] active list skipped: {_ad_err}")
-                    login_payload = {"type": "login_success", "token": tok, "profile": res}
+                    login_payload = {"type": "login_success", "token": tok, "profile": _public_profile(res)}
                     # SOVEREIGN-VOICE — attach session recovery token
                     if _gen_recovery:
                         _rt = _gen_recovery(uid, res.get("username", ""), res.get("role", ""))
@@ -14364,6 +14390,7 @@ async def handle_client(websocket, path=None):
                         "ACCOUNT_PENDING_APPROVAL": "Your account is pending admin approval. You'll be notified when approved.",
                         "ACCOUNT_REJECTED": "This coach application was declined. Your client login, if you have one, is a separate username.",
                         "ACCOUNT_DELETED": "This account has been removed.",
+                        "AI_LINK_CANCELLED": "This link has been cancelled.",
                     }
                     friendly = friendly_messages.get(res, res)
                     _bf["count"] = _bf.get("count", 0) + 1
@@ -14489,7 +14516,7 @@ async def handle_client(websocket, path=None):
                             await _attach_dojos(current_profile, db_pool)
                         except Exception as _ad_err:
                             print(f">>> [DOJO] active list skipped: {_ad_err}")
-                        await websocket.send(json.dumps({"type": "auth_success", "profile": current_profile}))
+                        await websocket.send(json.dumps({"type": "auth_success", "profile": _public_profile(current_profile)}))
                         # Push current metrics immediately on reconnect
                         try:
                             await cortex._send_metrics_update(uid, current_profile)
@@ -14639,7 +14666,7 @@ async def handle_client(websocket, path=None):
                             analytics_engine.record_event("login", uid)
                             _consent_needed_reg = prof.pop("_consent_update_needed", False)
                             _ethics_needed_reg = prof.pop("_coach_ethics_needed", False)
-                            reg_login_payload = {"type": "login_success", "token": tok, "profile": prof}
+                            reg_login_payload = {"type": "login_success", "token": tok, "profile": _public_profile(prof)}
                             if d.get("registration_type") == "TRIAL_FREE":
                                 reg_login_payload["trial_merged"] = _trial_merged
                             if _consent_needed_reg:
@@ -19801,6 +19828,9 @@ async def handle_client(websocket, path=None):
                     found = False
                     for k, v in registry.items():
                         if v.get("profile", {}).get("hardware_id") == client_id:
+                            if _ai_coach_locked(v.get("profile")):
+                                await websocket.send(json.dumps({"type": "error", "message": "AI_DEPENDENT_COACH_LOCKED"}))
+                                found = True; break
                             v["profile"]["coach_id"] = coach_id
                             v["profile"]["assigned_coach_id"] = coach_id
                             v["profile"]["assigned_coach"] = coach_username
@@ -19824,6 +19854,8 @@ async def handle_client(websocket, path=None):
                     registry = load_registry()
                     for k, v in registry.items():
                         if v.get("profile", {}).get("hardware_id") == client_id:
+                            if _ai_coach_locked(v.get("profile")):
+                                await websocket.send(json.dumps({"type": "error", "message": "AI_DEPENDENT_COACH_LOCKED"})); break
                             v["profile"]["coach_id"] = ""
                             v["profile"]["assigned_coach_id"] = ""
                             v["profile"]["assigned_coach"] = ""
@@ -23634,6 +23666,12 @@ If 'challenge', respectfully push the coach's thinking."""
                             break
             
             # === CREATE DEPENDENT (Family Member) ===
+            elif t in ("create_ai_dependent", "cancel_ai_dependent", "reveal_ai_dependent_credential"):  # QUANTUM-CRYSTAL-ARCH
+                if current_profile:
+                    from app.services.ai_dependent_bridge import handle_ai_dependent_ws
+                    await handle_ai_dependent_ws(websocket, t, d, current_profile)
+                continue
+
             elif t == "create_dependent":
                 if current_profile:
                     success, result = await create_dependent_account(uid, d)
@@ -28534,7 +28572,7 @@ Coach Reflection on Session {session_id}:
                                 "billing_cycle_end": str(cycle_end.date()),
                                 "monthly_price": details["price"],
                                 "data_preserved": True,
-                                "profile": current_profile,
+                                "profile": _public_profile(current_profile),
                             }))
 
 

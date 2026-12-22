@@ -753,6 +753,7 @@ class DataUniformityTracer:
                   AND profile_data->>'family_id' != ''
                   AND profile_data->>'coach_id' IS NOT NULL
                   AND profile_data->>'coach_id' != ''
+                  AND COALESCE(profile_data->>'ai_dependent', '') NOT IN ('true', 'True', '1')
                 GROUP BY profile_data->>'family_id'
                 HAVING COUNT(DISTINCT profile_data->>'coach_id') > 1
                 LIMIT 10

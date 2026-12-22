@@ -1346,6 +1346,12 @@ async def approve_coach(req: ApproveCoachRequest, request: Request):
     
     raise HTTPException(404, "Coach not found")
 
+
+def _coach_locked(profile) -> bool:
+    from app.services.ai_dependent import coach_change_blocked
+    return coach_change_blocked(profile)
+
+
 @router.post("/assign-coach")
 async def assign_coach(req: AssignCoachRequest, request: Request):
     """Assign a coach to a client"""
@@ -1369,6 +1375,12 @@ async def assign_coach(req: AssignCoachRequest, request: Request):
                     "coach_id": req.coach_id,
                     "coach_assigned_at": str(datetime.now()),
                 })
+                locked_row = await conn.fetchrow(
+                    "SELECT profile_data FROM users WHERE hardware_id = $1 AND deleted_at IS NULL",
+                    req.client_id,
+                )
+                if locked_row and _coach_locked(locked_row["profile_data"]):
+                    raise HTTPException(409, "AI_DEPENDENT_COACH_LOCKED")
                 result = await conn.execute(
                     """UPDATE users SET profile_data = profile_data || $1::jsonb, updated_at = NOW()
                        WHERE hardware_id = $2 AND deleted_at IS NULL""",
@@ -1399,6 +1411,8 @@ async def assign_coach(req: AssignCoachRequest, request: Request):
     for k, v in registry.items():
         p = v.get("profile", {})
         if p.get("hardware_id") == req.client_id:
+            if _coach_locked(p):
+                raise HTTPException(409, "AI_DEPENDENT_COACH_LOCKED")
             p["assigned_coach_id"] = req.coach_id
             p["assigned_coach"] = coach_username
             p["coach_assigned_at"] = str(datetime.now())
@@ -1426,6 +1440,13 @@ async def assign_coaches(req: MultiCoachAssignRequest, request: Request):
     admin_name = admin_user.get("username", "admin") if isinstance(admin_user, dict) else "admin"
 
     async with pool.acquire() as conn:
+        if req.entity_type == "client":
+            locked_row = await conn.fetchrow(
+                "SELECT profile_data FROM users WHERE hardware_id = $1 AND deleted_at IS NULL",
+                req.entity_id,
+            )
+            if locked_row and _coach_locked(locked_row["profile_data"]):
+                raise HTTPException(409, "AI_DEPENDENT_COACH_LOCKED")
         for cid in req.coach_ids:
             coach_row = await conn.fetchrow(
                 "SELECT username, hardware_id FROM users WHERE hardware_id = $1 AND role = 'COACH' AND deleted_at IS NULL",
@@ -1484,7 +1505,8 @@ async def assign_coaches(req: MultiCoachAssignRequest, request: Request):
             await conn.execute(
                 """UPDATE users SET profile_data = profile_data || $1::jsonb, updated_at = NOW()
                    WHERE family_id = (SELECT family_id FROM users WHERE hardware_id = $2 LIMIT 1)
-                   AND role = 'CLIENT' AND deleted_at IS NULL""",
+                   AND role = 'CLIENT' AND deleted_at IS NULL
+                   AND COALESCE(profile_data->>'ai_dependent', '') NOT IN ('true', 'True', '1')""",
                 assign_data, req.entity_id,
             )
 
@@ -1499,6 +1521,13 @@ async def unassign_coach(req: UnassignCoachRequest, request: Request):
         raise HTTPException(503, "Database unavailable")
 
     async with pool.acquire() as conn:
+        if req.entity_type == "client":
+            locked_row = await conn.fetchrow(
+                "SELECT profile_data FROM users WHERE hardware_id = $1 AND deleted_at IS NULL",
+                req.entity_id,
+            )
+            if locked_row and _coach_locked(locked_row["profile_data"]):
+                raise HTTPException(409, "AI_DEPENDENT_COACH_LOCKED")
         row = await conn.fetchrow(
             "DELETE FROM coach_assignments WHERE coach_id=$1 AND entity_type=$2 AND entity_id=$3 RETURNING is_primary",
             req.coach_id, req.entity_type, req.entity_id,
