@@ -128,6 +128,11 @@ _FIXED_PATTERNS = [
     (re.compile(r"\b(?:aged|age)\s+\d{1,3}\b", re.IGNORECASE), "[age removed]"),
 ]
 
+_PLACE = "[place removed]"
+_EMPLOYER = "[employer removed]"
+_SCHOOL = "[school removed]"
+_EVENT = "[event removed]"
+
 _RELATION = (
     r"(?:mother|father|mom|mum|dad|sister|brother|son|daughter|wife|husband|spouse|partner|"
     r"boyfriend|girlfriend|fianc[eé]e?|ex|friend|boss|cousin|aunt|uncle|niece|nephew|"
@@ -135,10 +140,49 @@ _RELATION = (
     r"roommate|coworker|colleague|neighbor|therapist|coach|client)"
 )
 _CAPITALIZED = r"[A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+)?"
+_PERSON = r"[A-Za-z][A-Za-z'’-]{2,24}(?:\s+[A-Z][a-zA-Z'’-]+)?"
+_ORG = r"[A-Z][\w&.'’-]+(?:\s+(?:of\s+)?[A-Z][\w&.'’-]+){0,3}"
 _NAME_CONTEXT = [
     re.compile(rf"(\b(?i:{_RELATION}),?\s+)({_CAPITALIZED})"),
     re.compile(rf"(\b(?i:named|called|name\s+is|name's)\s+)({_CAPITALIZED})"),
+    re.compile(
+        rf"(\b(?i:goes by|going by|nickname(?:\s+is)?|nicknamed|known as|"
+        rf"call(?:s|ed)?\s+(?:me|him|her|them))\s+)({_PERSON})"
+    ),
+    re.compile(
+        rf"(\b(?i:told|asked|met|saw|texted|emailed|with|from)\s+)({_CAPITALIZED})"
+        rf"(?=\s+(?i:said|says|told|asked|wrote|called|that|about|after|before|when))"
+    ),
 ]
+_SPEECH_NAME = re.compile(
+    r"\b([A-Za-z][A-Za-z'’-]{2,})\s+(?=(?:said|says|told|tells|asked|asks|"
+    r"wrote|writes|called|texted|replied)\b)"
+)
+_TWO_WORD_NAME = re.compile(r"\b([A-Z][a-z]{2,}\s+[A-Z][a-z]{2,})\b")
+_PLACE_CONTEXT = re.compile(
+    rf"(\b(?i:lives?|lived|living|grew up|born|moved|relocated|from|near|outside)\s+"
+    rf"(?i:in|near|to|from|outside)?\s*)({_ORG})"
+)
+_EMPLOYER_CONTEXT = re.compile(
+    rf"(\b(?i:works?|worked|working|employed|job|hired|boss)\s+(?i:at|for|by)\s+)({_ORG})"
+)
+_SCHOOL_CONTEXT = re.compile(
+    rf"(\b(?i:studied|studies|studying|student|enrolled|graduated|attends?|attended)\s+"
+    rf"(?i:at|from)\s+)({_ORG})"
+)
+_SCHOOL_NAMED = re.compile(
+    r"\b(?:University|College)\s+of\s+[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+)?"
+    r"|\b[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+)?\s+"
+    r"(?:University|College|High School|Middle School|Elementary(?: School)?|Academy|Institute)\b"
+)
+_EVENT_NAMED = re.compile(
+    r"\bHurricane\s+[A-Z][a-z]+\b"
+    r"|\b(?:Super Bowl(?:\s+[IVXLC]+|\s+\d{1,2})?|World Series|Stanley Cup|"
+    r"March Madness|World Cup|Olympics|Boston Marathon)\b"
+    r"|\b(?:9/11|September 11(?:th)?|January 6(?:th)?)\b"
+    r"|\b(?:election (?:night|day)|COVID(?:-19)? lockdown)\b",
+    re.IGNORECASE,
+)
 
 # Never treated as somebody's name when they appear alone in a profile name.
 _NOT_NAMES = {
@@ -155,6 +199,114 @@ _EVERYDAY_NAMES = {
     "rose", "ruby", "sage", "serenity", "sky", "summer", "sunny", "trinity", "victor",
     "violet", "wade", "ward", "will", "young", "west", "stone", "love", "long", "best",
     "strong", "wise", "black", "white", "brown", "green", "gray", "king", "moon", "rivers",
+}
+
+# Two-word phrases that look like names but are product or lesson language.
+_KEEP_PHRASES = {
+    "little nate", "night school", "inner chamber", "sovereign circle",
+    "family sanctuary", "coach command", "coach hope", "coach nate",
+}
+
+# Speech subjects that are not personal names.
+_NOT_SPEAKERS = _NOT_NAMES | {
+    "she", "her", "hers", "he", "him", "his", "they", "them", "their", "we", "us",
+    "you", "your", "someone", "anyone", "everyone", "nobody", "somebody", "anybody",
+    "who", "whom", "that", "this", "there", "then", "when", "what", "which",
+    "people", "person", "silence", "conflict", "lesson", "session", "nate",
+    "client", "coach", "partner", "friend", "family", "the", "and", "but",
+    "for", "with", "from", "into", "about", "after", "before", "when",
+    "at", "on", "in", "to", "of", "by", "as", "or", "if", "a", "an",
+}
+
+# Common short forms. Extra nicknames are also taken from the first four letters
+# of a known first name of six or more letters (Marisol -> Mari).
+_NICKNAMES = {
+    "marisol": {"mari", "maz", "sol"},
+    "elizabeth": {"liz", "lizzy", "beth", "betty", "eliza", "liza"},
+    "jennifer": {"jen", "jenny", "jenn"},
+    "katherine": {"kate", "kathy", "katie", "kat"},
+    "catherine": {"cate", "cathy", "katie", "cat"},
+    "margaret": {"meg", "maggie", "peggy", "marge"},
+    "william": {"will", "bill", "billy", "liam"},
+    "robert": {"rob", "bob", "bobby", "robbie"},
+    "richard": {"rick", "ricky", "dick", "rich"},
+    "james": {"jim", "jimmy", "jamie"},
+    "joseph": {"joe", "joey"},
+    "thomas": {"tom", "tommy"},
+    "charles": {"charlie", "chuck"},
+    "michael": {"mike", "mikey"},
+    "christopher": {"chris", "kit"},
+    "nicholas": {"nick", "nicky"},
+    "alexander": {"alex", "xander", "sasha"},
+    "alexandra": {"alex", "sandra", "sasha"},
+    "samantha": {"sam", "sammy"},
+    "samuel": {"sam", "sammy"},
+    "benjamin": {"ben", "benny"},
+    "daniel": {"dan", "danny"},
+    "david": {"dave", "davey"},
+    "steven": {"steve"},
+    "stephen": {"steve"},
+    "andrew": {"andy", "drew"},
+    "anthony": {"tony"},
+    "edward": {"ed", "eddie", "ted"},
+    "theodore": {"theo", "ted", "teddy"},
+    "deborah": {"deb", "debbie"},
+    "rebecca": {"becca", "becky"},
+    "patricia": {"pat", "patty", "tricia"},
+    "susan": {"sue", "susie"},
+    "pamela": {"pam"},
+    "victoria": {"vicky", "tori"},
+    "stephanie": {"steph"},
+    "christina": {"chris", "tina"},
+    "christine": {"chris", "tina"},
+    "abigail": {"abby"},
+    "natalie": {"nat"},
+    "jonathan": {"jon", "johnny"},
+    "matthew": {"matt"},
+    "timothy": {"tim", "timmy"},
+    "gregory": {"greg"},
+    "jeffrey": {"jeff"},
+    "kenneth": {"ken", "kenny"},
+    "donald": {"don", "donnie"},
+    "ronald": {"ron", "ronnie"},
+    "lawrence": {"larry"},
+    "gerald": {"jerry"},
+    "raymond": {"ray"},
+    "phillip": {"phil"},
+    "philip": {"phil"},
+}
+
+# Distinctive place names. Common-word cities such as Mobile or Reading are left out.
+_CITIES = {
+    "detroit", "chicago", "ann arbor", "lansing", "grand rapids", "flint", "dearborn",
+    "troy", "warren", "sterling heights", "livonia", "farmington hills", "southfield",
+    "royal oak", "novi", "pontiac", "kalamazoo", "traverse city", "east lansing",
+    "new york", "los angeles", "houston", "phoenix", "philadelphia", "san antonio",
+    "san diego", "dallas", "austin", "jacksonville", "columbus", "charlotte",
+    "indianapolis", "seattle", "denver", "boston", "nashville", "baltimore",
+    "portland", "las vegas", "milwaukee", "albuquerque", "tucson", "sacramento",
+    "atlanta", "miami", "minneapolis", "cleveland", "tampa", "orlando", "pittsburgh",
+    "cincinnati", "st louis", "st. louis", "kansas city", "san francisco",
+    "washington", "philadelphia", "memphis", "louisville", "oklahoma city",
+    "milwaukee", "raleigh", "omaha", "miami beach", "jersey city",
+}
+_STATES = {
+    "michigan", "ohio", "california", "texas", "florida", "illinois", "indiana",
+    "wisconsin", "minnesota", "pennsylvania", "georgia", "arizona", "colorado",
+    "washington", "oregon", "nevada", "massachusetts", "virginia", "carolina",
+}
+
+# Distinctive employers. Short common words such as Ford or Target are caught
+# only in work context ("works at Ford"), not as standalone words.
+_EMPLOYERS = {
+    "general motors", "stellantis", "chrysler", "henry ford", "henry ford health",
+    "beaumont", "corewell", "ascension", "trinity health", "meijer",
+    "ford motor", "gm financial",
+}
+_SCHOOLS = {
+    "wayne state", "michigan state", "oakland university", "university of michigan",
+    "eastern michigan", "western michigan", "central michigan", "michigan tech",
+    "wayne county community college", "henry ford college", "schoolcraft college",
 }
 
 _detector = None
@@ -190,6 +342,130 @@ def _name_parts(full_name: str) -> List[str]:
     return [p for p in parts if len(p) >= 3 and p.isalpha() and p.lower() not in _NOT_NAMES]
 
 
+def _first_name(full_name: str) -> str:
+    parts = _name_parts(full_name)
+    return parts[0] if parts else ""
+
+
+def _nicknames_for(first: str) -> Set[str]:
+    key = (first or "").strip().lower()
+    if len(key) < 3:
+        return set()
+    found = {n for n in _NICKNAMES.get(key, ()) if len(n) >= 3 and n not in _NOT_NAMES}
+    if len(key) >= 6:
+        short = key[:4]
+        if short != key and short not in _EVERYDAY_NAMES and short not in _NOT_NAMES:
+            found.add(short)
+    return found
+
+
+def _collect_names(
+    client: Optional[Dict[str, str]],
+    full_names: Iterable[str],
+) -> List["re.Pattern[str]"]:
+    """Known names, roster parts, and nicknames derived from those names."""
+    any_case = [n for n in full_names if len((n or "").split()) > 1]
+    as_written: List[str] = []
+    roster = [n for n in full_names if n]
+    if client:
+        full = (client.get("name") or "").strip()
+        if full:
+            roster.append(full)
+        if len(full.split()) > 1:
+            any_case.append(full)
+        singles = _name_parts(full) + [
+            (client.get(k) or "").strip() for k in ("username", "hardware_id")
+        ]
+        for word in singles:
+            if len(word) >= 3:
+                (as_written if word.lower() in _EVERYDAY_NAMES else any_case).append(word)
+    for full in roster:
+        for part in _name_parts(full):
+            if part.lower() in _EVERYDAY_NAMES or len(part) < 4:
+                as_written.append(part)
+            else:
+                any_case.append(part)
+        for nick in _nicknames_for(_first_name(full)):
+            (as_written if nick in _EVERYDAY_NAMES else any_case).append(nick)
+    return [p for p in (_any_of(any_case, True), _any_of(as_written, False)) if p]
+
+
+def _skip_person(word: str) -> bool:
+    token = (word or "").strip()
+    if not token:
+        return True
+    lower = token.lower()
+    first = lower.split()[0]
+    if lower in _NOT_SPEAKERS or first in _NOT_SPEAKERS or lower in _KEEP_PHRASES:
+        return True
+    # Everyday words stay when they are not capitalized as a name.
+    if first in _EVERYDAY_NAMES and not token[:1].isupper():
+        return True
+    if token.startswith("[") or "removed" in lower:
+        return True
+    return False
+
+
+def _replace_group(
+    pattern: "re.Pattern[str]",
+    text: str,
+    group: int,
+    label: str,
+    skip_everyday: bool = True,
+) -> str:
+    def _keep(match: "re.Match[str]") -> str:
+        captured = match.group(group)
+        if captured.lower() in _KEEP_PHRASES:
+            return match.group(0)
+        if skip_everyday and _skip_person(captured):
+            return match.group(0)
+        if not skip_everyday:
+            lower = captured.lower()
+            first = lower.split()[0]
+            if (
+                not captured
+                or lower in _NOT_SPEAKERS
+                or first in _NOT_SPEAKERS
+                or captured.startswith("[")
+                or "removed" in lower
+            ):
+                return match.group(0)
+        start, end = match.start(group) - match.start(), match.end(group) - match.start()
+        return match.group(0)[:start] + label + match.group(0)[end:]
+
+    return pattern.sub(_keep, text)
+
+
+def _redact_likely_details(text: str) -> str:
+    """Catch nicknames, unknown people, places, employers, schools, and events."""
+    out = text or ""
+    for pattern in _NAME_CONTEXT:
+        out = _replace_group(pattern, out, 2, _NAME)
+    # "hope said" is a person even when the everyday word is lower case.
+    out = _replace_group(_SPEECH_NAME, out, 1, _NAME, skip_everyday=False)
+    out = _EVENT_NAMED.sub(_EVENT, out)
+    out = _SCHOOL_NAMED.sub(_SCHOOL, out)
+    for pattern, label in (
+        (_PLACE_CONTEXT, _PLACE),
+        (_SCHOOL_CONTEXT, _SCHOOL),
+        (_EMPLOYER_CONTEXT, _EMPLOYER),
+    ):
+        out = _replace_group(pattern, out, 2, label)
+    for words, label in (
+        (_SCHOOLS, _SCHOOL),
+        (_EMPLOYERS, _EMPLOYER),
+        (_CITIES | _STATES, _PLACE),
+    ):
+        compiled = _any_of(words, True)
+        if compiled:
+            out = compiled.sub(label, out)
+    def _two_word(match: "re.Match[str]") -> str:
+        phrase = match.group(1)
+        return phrase if phrase.lower() in _KEEP_PHRASES else _NAME
+
+    return _TWO_WORD_NAME.sub(_two_word, out)
+
+
 def redact_known_details(
     text: str,
     client: Optional[Dict[str, str]] = None,
@@ -200,28 +476,17 @@ def redact_known_details(
     ``client`` is the source client: ``name``, ``username`` and ``hardware_id``.
     Repeats until nothing changes, so approving text this returned succeeds.
     """
-    any_case = [n for n in full_names if len((n or "").split()) > 1]
-    as_written: List[str] = []
-    if client:
-        full = (client.get("name") or "").strip()
-        if len(full.split()) > 1:
-            any_case.append(full)
-        singles = _name_parts(full) + [
-            (client.get(k) or "").strip() for k in ("username", "hardware_id")
-        ]
-        for word in singles:
-            if len(word) >= 3:
-                (as_written if word.lower() in _EVERYDAY_NAMES else any_case).append(word)
-    names = [p for p in (_any_of(any_case, True), _any_of(as_written, False)) if p]
+    names = _collect_names(client, full_names)
 
     out = text or ""
-    for _ in range(5):
+    for _ in range(6):
         before = out
         # Before names, because an address or link often contains one.
         for pattern, label in _FIXED_PATTERNS:
             out = pattern.sub(label, out)
         for pattern in names:
             out = pattern.sub(_NAME, out)
+        out = _redact_likely_details(out)
         out = _KIND.sub(_plain_kind, _pii_detector().redact(out))
         if out == before:
             break
@@ -235,14 +500,14 @@ def redact_draft(
 ) -> str:
     """Draft shown to CoachN: also removes likely names, which can over-remove.
 
-    Still missed: nicknames, names typed in lower case, people who have no
-    account here and are not introduced by a relation ("my sister Karen"),
-    cities, employers, schools, and life events that identify someone.
+    Still missed: rare nicknames that are not a short form of a known name and
+    are not introduced ("goes by …"), people named only in passing with no
+    speech or relation cue, small towns and employers outside the known lists
+    and context patterns, private events that only the client would recognize,
+    and identifying combinations of ordinary details.
     """
     names = [n for n in full_names if n]
     out = redact_known_details(text, client, names)
-    for pattern in _NAME_CONTEXT:
-        out = pattern.sub(lambda m: m.group(1) + _NAME, out)
     singles = _any_of({p for n in names for p in _name_parts(n) if p[0].isupper()}, False)
     if singles:
         out = singles.sub(_NAME, out)

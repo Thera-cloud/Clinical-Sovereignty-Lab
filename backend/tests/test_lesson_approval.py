@@ -421,6 +421,42 @@ def test_everyday_words_that_are_also_names_survive():
     names = {"Hope Hill", "Mark Will"}
     assert la.redact_draft("There is hope, and it will leave a mark.", None, names) == \
         "There is hope, and it will leave a mark."
+    assert "hope" in la.redact_draft(
+        "There is hope after conflict, and naming silence still helps.", None, names,
+    )
+
+
+def test_plain_lesson_stays_readable():
+    assert la.redact_draft(LESSON, None, {"Marisol Vance"}) == LESSON
+    assert "Little Nate" in la.redact_draft(
+        "Little Nate waits in Night School until the lesson is reviewed.", None, set(),
+    )
+
+
+@pytest.mark.parametrize("text, leak", [
+    ("Mari said naming the silence helped more than asking why.", "Mari"),
+    ("She goes by Maz when the room feels unsafe. Naming silence still helps.", "Maz"),
+    ("marisol went quiet after conflict, and naming it gently helped.", "marisol"),
+    ("theo said naming silence helps more than asking why.", "theo"),
+    ("hope said naming silence helps more than asking why.", "hope"),
+    ("Jennifer told me the same thing after the argument.", "Jennifer"),
+    ("She lives in Detroit and still freezes after conflict.", "Detroit"),
+    ("She went to Detroit after the fight, and naming silence helped.", "Detroit"),
+    ("They moved to Ann Arbor after the fight, and naming silence helped.", "Ann Arbor"),
+    ("He works at Ford and goes quiet when his boss is nearby.", "Ford"),
+    ("She studied at Wayne State and learned to name silence.", "Wayne State"),
+    ("He graduated from Lincoln High School and still freezes after conflict.", "Lincoln High School"),
+    ("The night of the Super Bowl she went quiet, and naming it helped.", "Super Bowl"),
+    ("After 9/11 the room felt unsafe, and naming silence helped.", "9/11"),
+])
+def test_cleaner_catches_details_it_used_to_miss(text, leak):
+    client = {"name": "Marisol Vance", "username": "marisol_v", "hardware_id": "CLIENT_MARISOL_ID"}
+    names = {"Marisol Vance", "Hope Hill", "Theo Lindqvist"}
+    out = la.redact_draft(text, client, names)
+    assert leak.lower() not in out.lower()
+    assert la.redact_known_details(out, client, names) == out
+    kept = [w for w in re.findall(r"[A-Za-z']+", text) if w.lower() not in leak.lower().split()]
+    assert sum(1 for w in kept if w.lower() in out.lower()) >= max(3, len(kept) // 2)
 
 
 # --- Bridge Night School ---------------------------------------------------------------
