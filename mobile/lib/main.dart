@@ -8291,16 +8291,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
 
                 _buildGateButton(
                   "I AM A CLIENT", "Coaching & Growth", Icons.spa, Colors.blueAccent,
-                  () {
-                    if (kIsWeb) {
-                      launchUrl(
-                        Uri.parse('${Uri.base.origin}/signin.html'),
-                        webOnlyWindowName: '_self',
-                      );
-                      return;
-                    }
-                    _showLoginDialog("CLIENT");
-                  },
+                  () => _showLoginDialog("CLIENT")
                 ),
                 const SizedBox(height: 20),
 

@@ -36,6 +36,16 @@ def test_signin_page_keeps_both_fields_on_one_page():
     assert 'expected_role: "CLIENT"' in text
 
 
+def test_client_gate_keeps_original_login_dialog():
+    main = MAIN.read_text(encoding="utf-8")
+    assert '"I AM A CLIENT"' in main
+    assert '() => _showLoginDialog("CLIENT")' in main
+    assert "signin.html" not in main
+    settings = (ROOT / "mobile" / "lib" / "screens" / "settings_screen.dart").read_text(encoding="utf-8")
+    assert "Link Claude" in settings
+    assert "AiDependentLinkConsentScreen" in settings
+
+
 def test_flutter_web_semantics_labels():
     main = MAIN.read_text(encoding="utf-8")
     assert "SemanticsBinding.instance.ensureSemantics()" in main
