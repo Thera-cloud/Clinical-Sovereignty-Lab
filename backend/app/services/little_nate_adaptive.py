@@ -694,6 +694,22 @@ def prepare_response(
     state.recent_user_msgs.append(user_msg)
     if len(state.recent_user_msgs) > 5:
         state.recent_user_msgs = state.recent_user_msgs[-5:]
+    if isinstance(profile, dict):
+        try:
+            from app.services.ai_dependent_tokens import response_gate
+            _token_gate = response_gate(profile)
+        except Exception as _token_gate_err:
+            logger.warning("ai dependent token gate skipped: %s", _token_gate_err)
+            _token_gate = None
+        if _token_gate and _token_gate.get("direct_response"):
+            return {
+                "mode": state.current_mode,
+                "signals": {"ai_dependent_token_gate": True},
+                "system_addendum": "",
+                "direct_response": _token_gate["direct_response"],
+                "should_offer_coach_ui": False,
+                "coach_name": _resolve_coach_name(profile),
+            }
 
     # QUANTUM-CRYSTAL-ARCH — coaching scope gate (Phase 1, before select_mode)
     _scope_result = None
@@ -785,6 +801,13 @@ def prepare_response(
         pass
 
     addendum = build_system_addendum(mode, signals, profile, user_msg=user_msg)
+    try:
+        from app.services.ai_dependent_tokens import prompt_note
+        _token_note = prompt_note(profile)
+        if _token_note:
+            addendum = f"{addendum}\n\n{_token_note}" if addendum else _token_note
+    except Exception as _token_note_err:
+        logger.warning("ai dependent token note skipped: %s", _token_note_err)
 
     if mode == "handoff":
         state.coach_offered = True

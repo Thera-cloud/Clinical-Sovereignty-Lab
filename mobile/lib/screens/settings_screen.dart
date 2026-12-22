@@ -25,6 +25,7 @@ import '../services/iap_service.dart';
 import '../services/checkout_launcher.dart';
 import '../widgets/restore_purchases_button.dart';
 import '../services/vault_entitlement.dart';
+import '../services/ai_dependent_portal.dart';
 import 'payment_confirmation_screen.dart';
 import 'vault_browser_screen.dart';
 import 'nate_organizer_screen.dart';
@@ -289,6 +290,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
   // Voice Therapy prepaid (Twilio) — from GET /api/voice/me/balance
   int? _voiceBalanceMinutes;
   bool _voiceBalanceLoading = false;
+  Map<String, dynamic>? _aiPortal;
 
   // Family members roster
   List<Map<String, dynamic>> _familyMembers = [];
@@ -343,6 +345,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
     _fetchQuestsAndMissions();
     _refreshProfileFromServer();
     if (!_isCoachOnly) _fetchVoiceBalance();
+    if (!_isCoachOnly) _fetchAiDependentPortal();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptProactivePresence();
       promptIfDeviceTimezoneDiffersFromAccount(
@@ -845,6 +848,173 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
       } catch (_) {}
     }
     return true;
+  }
+
+  // ---- AI dependent pool (Head of Household buys; allotment stays 500,000) ----
+
+  Future<void> _fetchAiDependentPortal() async {
+    final token = (_profile['token'] ?? '').toString();
+    try {
+      final data = await AiDependentPortal.fetchSnapshot(token);
+      if (!mounted || data == null) return;
+      setState(() => _aiPortal = data);
+    } catch (_) {}
+  }
+
+  void _onBuyTokens() {
+    if (_aiPortal?['role'] == 'ai_dependent') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your Head of Household buys token packs for this account. The monthly allotment stays 500,000.',
+          ),
+        ),
+      );
+      return;
+    }
+    _showBuyTokensSheet();
+  }
+
+  Future<void> _purchasePackForDependent(String packId, String username) async {
+    final token = (_profile['token'] ?? '').toString();
+    final resp = await http.post(
+      Uri.parse('${AppConfig.apiBaseUrl}/api/billing/ai-dependent/token-packs/purchase'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'pack_id': packId,
+        'dependent_username': username,
+      }),
+    );
+    if (!mounted) return;
+    if (resp.statusCode == 200) {
+      final data = jsonDecode(resp.body);
+      final url = data['checkout_url'];
+      if (url != null) {
+        PaymentConfirmationScreen.pendingCheckout = true;
+        PaymentConfirmationScreen.pendingCheckoutType = 'token_purchase';
+        await launchCheckoutUrl(url.toString());
+      }
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Purchase failed: ${resp.body}'), backgroundColor: Colors.red),
+    );
+  }
+
+  Future<void> _raiseDailyLimit(String username, int current) async {
+    final ctrl = TextEditingController(text: '$current');
+    final next = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _Design.bgCard,
+        title: const Text('Daily turn limit', style: TextStyle(color: _Design.gold)),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          style: const TextStyle(color: _Design.textPrimary),
+          decoration: const InputDecoration(
+            labelText: 'Turns per day',
+            helperText: 'You can raise this. It cannot be removed. 15 turns a minute stays.',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (next == null || !mounted) return;
+    final token = (_profile['token'] ?? '').toString();
+    final resp = await http.post(
+      Uri.parse('${AppConfig.apiBaseUrl}/api/billing/ai-dependent/daily-limit'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'dependent_username': username,
+        'daily_turn_limit': next,
+      }),
+    );
+    if (!mounted) return;
+    if (resp.statusCode == 200) {
+      await _fetchAiDependentPortal();
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not update the limit: ${resp.body}'), backgroundColor: Colors.red),
+    );
+  }
+
+  Widget _buildHouseholdAiTokens() {
+    final raw = _aiPortal?['dependents'];
+    final dependents = raw is List ? raw.whereType<Map>().toList() : <Map>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader('AI DEPENDENT TOKENS', Icons.smart_toy_outlined),
+        _settingsCard([
+          const Text(
+            'A pack you buy is added to their pool. That purchase is the approval to add tokens. The 500,000 monthly allotment stays the same.',
+            style: TextStyle(color: _Design.textSecondary, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          for (final dep in dependents) ...[
+            Text(
+              '${dep['display_name'] ?? dep['username']} · ${dep['balance'] ?? 0} tokens left',
+              style: const TextStyle(color: _Design.gold, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Today ${dep['usage_today'] ?? 0} · This month ${dep['usage_month'] ?? 0} · Turns ${dep['daily_turns_used'] ?? 0} of ${dep['daily_turn_limit'] ?? 80}',
+              style: const TextStyle(color: _Design.textSecondary, fontSize: 12),
+            ),
+            if (((dep['nate_message'] ?? '') as Object).toString().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  dep['nate_message'].toString(),
+                  style: const TextStyle(color: _Design.cyan, fontSize: 12),
+                ),
+              ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final pack in const [
+                  ['light', '15,000 · \$3'],
+                  ['standard', '50,000 · \$7'],
+                  ['power', '150,000 · \$20'],
+                  ['ultimate', '1,000,000 · \$125'],
+                ])
+                  OutlinedButton(
+                    onPressed: () => _purchasePackForDependent(
+                      pack[0],
+                      (dep['username'] ?? '').toString(),
+                    ),
+                    child: Text(pack[1], style: const TextStyle(color: _Design.gold, fontSize: 12)),
+                  ),
+                OutlinedButton(
+                  onPressed: () => _raiseDailyLimit(
+                    (dep['username'] ?? '').toString(),
+                    dep['daily_turn_limit'] is int ? dep['daily_turn_limit'] as int : 80,
+                  ),
+                  child: const Text('Daily limit', style: TextStyle(color: _Design.gold, fontSize: 12)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+        ]),
+      ],
+    );
   }
 
   // ---- Buy Tokens ----
@@ -3257,10 +3427,21 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                 ),
                 icon: const Icon(Icons.add_circle_outline, color: Colors.black, size: 18),
                 label: const Text('Buy Tokens', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13)),
-                onPressed: _showBuyTokensSheet,
+                onPressed: _onBuyTokens,
               ),
             ),
+            if (_aiPortal?['role'] == 'ai_dependent' && (_aiPortal?['login_recap'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                _aiPortal!['login_recap'].toString(),
+                style: const TextStyle(color: _Design.textSecondary, fontSize: 12, height: 1.4),
+              ),
+            ],
           ]),
+          if (_aiPortal?['role'] == 'head_of_household') ...[
+            const SizedBox(height: 12),
+            _buildHouseholdAiTokens(),
+          ],
           const SizedBox(height: 20),
           ], // end !_isCoachOnly guard (Subscription + Token Vault)
 
