@@ -30,6 +30,7 @@ import 'shared_widgets.dart';
 import 'widgets/calendar_views.dart';
 import 'widgets/conversation_log_view.dart';
 import 'services/nevedal_flutter.dart';
+import 'services/ai_session_end.dart';
 import 'services/large_video_upload.dart';
 import 'main.dart'
     show
@@ -5856,6 +5857,10 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     _cancelNeuralWsSubs(); // FIX-H hub: cancel only; cold: subs + socket
     if (_socket != null) _socket!.sink.close(); // FIX-H shared hub: skip close
     _socket = null;
+    endLittleNateChatIfAiDependent(
+      apiBase: defaultApiBaseUrl,
+      profile: widget.currentUserProfile,
+    );
     super.dispose();
   }
 
