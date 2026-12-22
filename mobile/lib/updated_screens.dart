@@ -29,6 +29,7 @@ import 'session_assistant_float_stub.dart'
 import 'shared_widgets.dart';
 import 'widgets/calendar_views.dart';
 import 'widgets/conversation_log_view.dart';
+import 'services/ai_dependent_portal.dart';
 import 'services/nevedal_flutter.dart';
 import 'services/ai_session_end.dart';
 import 'services/large_video_upload.dart';
@@ -1566,6 +1567,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   }
 
   final List<String> _chatHistory = [];
+  bool _aiDependentLoginShown = false;
   Map<String, dynamic>? _skillPlanStatus;
   static const int _kMaxTurnBubbleMap = 200;
   final Map<String, int> _turnIdToChatIndex = {};
@@ -2046,6 +2048,25 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     }));
   }
 
+  Future<void> _loadAiDependentLoginRecap(
+    Map<String, dynamic> profile,
+    String token,
+  ) async {
+    if (_aiDependentLoginShown) return;
+    if (!AiDependentPortal.isAiDependent(profile) || token.isEmpty) return;
+    _aiDependentLoginShown = true;
+    try {
+      final data = await AiDependentPortal.fetchSnapshot(token);
+      if (!mounted || data == null || data['applies'] != true) return;
+      final text = (data['login_recap'] ?? '').toString();
+      if (text.isEmpty) return;
+      setState(() {
+        _chatHistory.add('Little Nate: $text');
+        _scrollToBottom();
+      });
+    } catch (_) {}
+  }
+
   void _handleSocketMessage(dynamic message) {
     try {
       final data = jsonDecode(message);
@@ -2085,6 +2106,11 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                 widget.currentUserProfile?['token'] ??
                 '')
             .toString();
+        final incoming = profile is Map
+            ? Map<String, dynamic>.from(profile)
+            : <String, dynamic>{};
+        final merged = _clientProfile()..addAll(incoming);
+        unawaited(_loadAiDependentLoginRecap(merged, tombstoneTok));
         unawaited(syncDataTombstones(tombstoneTok));
         _updateMetricsFromProfile(profile);
         _requestMetrics();
@@ -2134,7 +2160,10 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         });
       } else if (data['type'] == 'nate_response' ||
           data['type'] == 'chat_reply') {
-        String reply = data['text'] ?? "";
+        String reply = AiDependentPortal.rewriteIfExhausted(
+          _clientProfile(),
+          (data['text'] ?? "").toString(),
+        );
         final turnId = data['turn_id'] as String?;
         setState(() {
           final prefix = "Little Nate: ";

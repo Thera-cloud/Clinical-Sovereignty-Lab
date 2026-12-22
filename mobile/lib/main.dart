@@ -44,6 +44,7 @@ import 'utils/session_calendar_links.dart';
 import 'utils/session_zoom_ensure.dart';
 import 'widgets/vault_attachment_button.dart';
 import 'services/vault_entitlement.dart';
+import 'services/ai_dependent_portal.dart';
 import 'widgets/upload_progress_indicator.dart';
 import 'widgets/nate_home_widget.dart';
 import 'package:home_widget/home_widget.dart';
@@ -1558,6 +1559,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
   List<dynamic>? _moodHistory;
   int _tokenBalance = 0;
   int _tokenUsage = 0;
+  bool _aiDependentLoginShown = false;
 
   // Vault attachment upload progress
   UploadProgressState _uploadProgressState = UploadProgressState.idle();
@@ -1576,6 +1578,27 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
   // AI data-sharing consent (Apple 5.1.1(i) / 5.1.2(i))
   bool _aiDataConsentGiven = false;
   static const _aiConsentKey = 'ai_data_consent_v1';
+
+  Future<void> _loadAiDependentLoginRecap() async {
+    if (_aiDependentLoginShown) return;
+    final profile = widget.currentUserProfile;
+    if (!AiDependentPortal.isAiDependent(profile)) return;
+    final token = (profile?['token'] ?? '').toString();
+    if (token.isEmpty) return;
+    _aiDependentLoginShown = true;
+    try {
+      final data = await AiDependentPortal.fetchSnapshot(token);
+      if (!mounted || data == null || data['applies'] != true) return;
+      final text = (data['login_recap'] ?? '').toString();
+      if (text.isEmpty) return;
+      setState(() {
+        _chatHistory.insert(0, 'Little Nate: $text');
+        final balance = data['balance'];
+        if (balance is int) _tokenBalance = balance;
+        _scrollToBottom();
+      });
+    } catch (_) {}
+  }
 
   Future<void> _loadAiConsent() async {
     try {
@@ -1880,6 +1903,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
       if (data['type'] == 'login_success') {
         setState(() => _connectionStatus = "ONLINE (SECURE)");
         _addSystemMsg("Neural Link Established.");
+        _loadAiDependentLoginRecap();
 
         if (!isNativeIOS && _socket != null && !_nevedalReady) {
           _nevedalReady = true;
@@ -1968,7 +1992,10 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
         });
       }
       else if (data['type'] == 'nate_response' || data['type'] == 'chat_reply') {
-        String reply = data['text'] ?? "";
+        String reply = AiDependentPortal.rewriteIfExhausted(
+          widget.currentUserProfile,
+          (data['text'] ?? "").toString(),
+        );
         setState(() {
           // Update last NATE message if it exists, otherwise add new one
           if (_chatHistory.isNotEmpty && _chatHistory.last.startsWith("Little Nate:")) {

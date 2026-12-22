@@ -932,6 +932,12 @@ async def prepare_therapeutic_context(
             )
             canonical_user_id = user_id
 
+    try:
+        from app.services.ai_dependent_cadence import persist_stamped_counters
+        await persist_stamped_counters(db_pool, canonical_user_id, profile)
+    except Exception as _cadence_exc:
+        logger.warning("ai dependent cadence persist skipped: %s", _cadence_exc)
+
     # Compassionate depth inquiry for explicitly named fear/shame. This stays
     # dormant during crisis, activation, or shutdown, where stabilization wins.
     protective_affect_kind = None

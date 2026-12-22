@@ -105,6 +105,8 @@ router = APIRouter(
     tags=["billing"],
     dependencies=[Depends(get_current_user_id)],
 )
+from app.routers.ai_dependent_portal_api import router as _ai_dependent_portal_router
+router.include_router(_ai_dependent_portal_router)
 
 # Configuration
 from app.config import settings as _settings
@@ -2014,11 +2016,17 @@ async def purchase_token_pack(req: TokenPackPurchase, request: Request):
     svc = StripeService(pool)
     async with pool.acquire() as conn:
         user = await conn.fetchrow(
-            "SELECT id::text as uid, profile_data->>'email' as email, profile_data->>'name' as name FROM users WHERE username = $1",
+            "SELECT id::text as uid, profile_data->>'email' as email, profile_data->>'name' as name, profile_data FROM users WHERE username = $1",
             req.username,
         )
         if not user:
             raise HTTPException(404, f"User {req.username} not found")
+        from app.services.ai_dependent_tokens import self_purchase_blocked
+        if self_purchase_blocked(user["profile_data"]):
+            raise HTTPException(
+                403,
+                "An AI dependent cannot buy tokens. The Head of Household can buy a token pack, and that purchase is the approval to add tokens. The monthly allotment stays 500,000.",
+            )
 
     result = await svc.purchase_token_pack(
         user_id=user["uid"],

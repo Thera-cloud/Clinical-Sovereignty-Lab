@@ -1233,6 +1233,8 @@ class StripeService:
         pack_id: str,
         success_url: str,
         cancel_url: str,
+        payer_username: str = "",
+        approval: str = "",
     ) -> CreateCheckoutResponse:
         """Create Stripe checkout for a token pack purchase."""
         pack = TOKEN_PACKS.get(pack_id)
@@ -1270,6 +1272,8 @@ class StripeService:
                 "username": username,
                 "pack_id": pack_id,
                 "tokens": str(pack["tokens"]),
+                **({"payer_username": payer_username} if payer_username else {}),
+                **({"approval": approval} if approval else {}),
             },
         )
 
@@ -2106,6 +2110,12 @@ class StripeWebhookHandler:
                                 sub_b = int(row["sub"] or 0)
                                 purch_b = int(row["purch"] or 0)
                                 total_before = int(row["tot"] or 0)
+                                from app.services.ai_dependent_tokens import (
+                                    ledger_for_pack_purchase,
+                                )
+                                _ledger = ledger_for_pack_purchase(
+                                    metadata, pack_id, tokens, sub_b,
+                                )
                                 purch_a = purch_b + tokens
                                 total_after = sub_b + purch_a
                                 await conn.execute(
@@ -2133,8 +2143,8 @@ class StripeWebhookHandler:
                                         stripe_event_id
                                     ) VALUES (
                                         $1, 'purchase', $2, $3, $4, $5, $6,
-                                        $7, 'token_pack', 'stripe', 'individual',
-                                        $8
+                                        $7, 'token_pack', $8, 'individual',
+                                        $9
                                     )
                                     """,
                                     username,
@@ -2142,8 +2152,9 @@ class StripeWebhookHandler:
                                     total_before,
                                     total_after,
                                     sub_b,
-                                    sub_b,
-                                    f"{pack_id} pack ({tokens:,} tokens)",
+                                    _ledger["subscription_after"],
+                                    _ledger["reason"],
+                                    _ledger["initiated_by"],
                                     event_id or None,
                                 )
                         print(f">>> [STRIPE] Token pack purchased: {username} +{tokens:,} ({pack_id})")
