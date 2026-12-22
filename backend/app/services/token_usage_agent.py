@@ -155,6 +155,10 @@ class TokenUsageAgent:
                 WHERE COALESCE((profile_data->>'token_usage_month')::int, 0) > 0
             """)
             logger.info("Monthly token reset: %s", result)
+            # QUANTUM-CRYSTAL-ARCH — refill AI dependent pools. No card charge.
+            from app.services.ai_dependent import monthly_refill_sql
+            refill = await conn.execute(monthly_refill_sql())
+            logger.info("AI dependent token refill: %s", refill)
 
     async def _generate_annual_receipts(self, tax_year: int):
         """Generate year-end GKM donation receipts for donors >= $250."""

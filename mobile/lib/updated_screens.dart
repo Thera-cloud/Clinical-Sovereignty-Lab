@@ -2495,7 +2495,8 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
           _nevedal.handleServerUpdate(data['data'] ?? data);
         }
       } else if (data['type'] == 'login_failed' ||
-          data['type'] == 'login_failure') {
+          data['type'] == 'login_failure' ||
+          data['type'] == 'ai_link_lapsed') {
         final msg =
             (data['message'] ?? data['error'] ?? 'Login failed').toString();
         final errorCode = (data['error_code'] ?? '').toString();

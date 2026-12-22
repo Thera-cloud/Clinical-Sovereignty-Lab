@@ -117,6 +117,10 @@ def resolve_token_payer_hardware_id(
         return _norm(user_id)
 
     own_hw = _norm(merged.get("hardware_id") or user_id)
+    from app.services.ai_dependent import is_ai_dependent
+    if is_ai_dependent(merged):
+        # QUANTUM-CRYSTAL-ARCH — AI dependents spend their own pool.
+        return own_hw or _norm(user_id)
     role = _role(merged)
     if role in HOH_ROLES:
         return own_hw or _norm(user_id)

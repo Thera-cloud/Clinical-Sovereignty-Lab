@@ -507,6 +507,7 @@ def _profile_family_role_expr() -> str:
 
 async def _count_existing_dependents(conn, family_id) -> int:
     """Count existing dependents (excluding HOH/spouse) under this family."""
+    from app.services.ai_dependent import AI_DEPENDENT_NOT_SQL
     role_expr = _profile_family_role_expr()
     return await conn.fetchval(
         f"""
@@ -516,6 +517,7 @@ async def _count_existing_dependents(conn, family_id) -> int:
             tier = 'DEPENDENT'
             OR {role_expr} = 'dependent'
           )
+          AND {AI_DEPENDENT_NOT_SQL}
         """,
         family_id,
     ) or 0
