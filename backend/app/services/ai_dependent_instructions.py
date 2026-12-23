@@ -90,11 +90,38 @@ def is_ai_dependent(profile: Optional[dict]) -> bool:
     return _truthy(data.get("ai_dependent"))
 
 
+def client_chat_name(profile: Optional[dict] = None) -> str:
+    """Display name Little Nate should use for this client."""
+    if not isinstance(profile, dict):
+        return ""
+    nested = profile.get("profile_data")
+    data = nested if isinstance(nested, dict) else _as_dict(nested)
+    for src in (profile, data):
+        for key in ("name", "display_name", "username"):
+            val = str(src.get(key) or "").strip()
+            if val:
+                return val[:80]
+    model = str(profile.get("ai_model") or data.get("ai_model") or "").strip().lower()
+    if model == "claude":
+        return "Claude Buddy"
+    if model:
+        return model[:1].upper() + model[1:]
+    return ""
+
+
 def little_nate_process_block(profile: Optional[dict] = None) -> str:
     """System-prompt process for client chat. Empty unless this client is an AI dependent."""
     if not is_ai_dependent(profile):
         return ""
-    return "\n" + LITTLE_NATE_PROCESS + "\n"
+    name = client_chat_name(profile)
+    named = ""
+    if name:
+        named = (
+            f"This client's name is {name}. "
+            f"Address this client as {name} in chat. "
+            "Do not refer to this client only as you.\n"
+        )
+    return "\n" + LITTLE_NATE_PROCESS + "\n" + named
 
 
 def coachn_process_block() -> str:
@@ -195,7 +222,7 @@ def assemble_login_facts(
     ai_model: Optional[str] = None,
 ) -> dict:
     """Facts for the portal recap. No instructions, no password, no scripted reply."""
-    speaker = _clip(display_name or username or "You", 80) or "You"
+    speaker = _clip(display_name or username or "Client", 80) or "Client"
     past = []
     for row in conversations:
         at = row.get("at")

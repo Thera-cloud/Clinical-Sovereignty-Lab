@@ -2937,6 +2937,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
         );
         await Future.delayed(const Duration(milliseconds: 600));
         if (!mounted) return;
+        await HardwareIdentity().clearPersistedSession();
         widget.onLogout?.call();
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const LobbyScreen()),
@@ -4202,9 +4203,11 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
           _settingsCard([
             _actionRow(Icons.money_off, 'Stop Payments', 'Cancel membership — no further charges', _requestStopPayments, danger: true),
             _actionRow(Icons.delete_forever, 'Delete My Account', 'Stops billing now · 30-day data hold', _requestAccountDeletion, danger: true),
-            _actionRow(Icons.logout, 'Logout', null, () {
+            _actionRow(Icons.logout, 'Logout', null, () async {
               _bioIdentity.clearCredentials(role: 'CLIENT');
+              await HardwareIdentity().clearPersistedSession();
               widget.onLogout?.call();
+              if (!context.mounted) return;
               Navigator.of(context).pushAndRemoveUntil(
                 MaterialPageRoute(builder: (_) => const LobbyScreen()),
                 (_) => false,

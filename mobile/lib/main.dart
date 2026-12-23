@@ -38,6 +38,7 @@ import 'widgets/calendar_views.dart';
 import 'services/ai_session_end.dart';
 import 'services/device_shield.dart';
 import 'services/html_signin_handoff.dart';
+import 'services/persisted_session.dart';
 import 'services/nevedal_flutter.dart';
 import 'config/app_config.dart';
 import 'utils/session_calendar_links.dart';
@@ -1191,14 +1192,44 @@ class HardwareIdentity {
   // 1.2: Persistent Session Management
   Future<void> saveSession(String username, String token, Map<String, dynamic> profile) async {
     try {
+      final stored = Map<String, dynamic>.from(profile);
+      stored.remove('password');
+      stored.remove('credentials');
+      stored['token'] = token;
+      if ((stored['username'] ?? '').toString().trim().isEmpty) {
+        stored['username'] = username;
+      }
       await _storage.write(key: 'session_token', value: token);
       await _storage.write(key: 'session_user', value: username);
-      await _storage.write(key: 'user_profile', value: jsonEncode(profile)); // Fixed Key Name consistency
+      await _storage.write(key: 'user_profile', value: jsonEncode(stored));
       await _storage.write(key: 'last_login', value: DateTime.now().toIso8601String());
       debugLog(">>> [IDENTITY] Session Secured in Vault.");
     } catch (e) {
       debugLog("!!! [IDENTITY] Write Error: $e");
     }
+  }
+
+  /// Reload restore. Skips the biometric prompt so a refresh stays signed in.
+  Future<Map<String, dynamic>?> recoverPersistedSession({String? portalMode}) async {
+    try {
+      return decodePersistedClientSession(
+        token: await _storage.read(key: 'session_token'),
+        username: await _storage.read(key: 'session_user'),
+        profileRaw: await _storage.read(key: 'user_profile'),
+        portalMode: portalMode,
+      );
+    } catch (e) {
+      debugLog("!!! [IDENTITY] Persisted session read failed: $e");
+      return null;
+    }
+  }
+
+  Future<void> clearPersistedSession() async {
+    await _storage.delete(key: 'session_token');
+    await _storage.delete(key: 'session_user');
+    await _storage.delete(key: 'user_profile');
+    await _storage.delete(key: 'last_login');
+    debugLog(">>> [IDENTITY] Persisted session cleared.");
   }
 
   Future<Map<String, dynamic>?> recoverSession() async {
@@ -2321,8 +2352,10 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
           ),
           IconButton(
             icon: const Icon(Icons.logout, color: Colors.red),
-            onPressed: () {
+            onPressed: () async {
               _wsCh?.sink.close();
+              await HardwareIdentity().clearPersistedSession();
+              if (!mounted) return;
               Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LobbyScreen()));
             }
           )
@@ -2546,6 +2579,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 6),
           ));
+          unawaited(HardwareIdentity().clearPersistedSession());
           Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const LobbyScreen()), (r) => false);
         }
       }
@@ -4920,6 +4954,7 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 6),
           ));
+          unawaited(HardwareIdentity().clearPersistedSession());
           Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const LobbyScreen()), (r) => false);
         }
         break;
@@ -5278,6 +5313,7 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
     try {
       ClientWsHub.channel?.sink.close();
     } catch (_) {}
+    unawaited(HardwareIdentity().clearPersistedSession());
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LobbyScreen()),
@@ -6906,14 +6942,22 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
     _connectToBridge();
     _checkBiometricLogin();
     _checkWidgetLaunch();
+    var htmlHandoffPending = false;
     if (kIsWeb) {
       final handoff = takeHtmlSignInHandoff();
       if (handoff != null) {
+        htmlHandoffPending = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           _applyHtmlSignIn(handoff);
         });
       }
+    }
+    if (!htmlHandoffPending && !widget.registrationSuccess) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _restorePersistedClientSession();
+      });
     }
     if (widget.registrationSuccess) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -6925,6 +6969,12 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
         ));
       });
     }
+  }
+
+  Future<void> _restorePersistedClientSession() async {
+    final restored = await _identity.recoverPersistedSession(portalMode: portalMode);
+    if (!mounted || restored == null) return;
+    _applyHtmlSignIn(restored);
   }
 
   void _applyHtmlSignIn(Map<String, dynamic> handoff) {

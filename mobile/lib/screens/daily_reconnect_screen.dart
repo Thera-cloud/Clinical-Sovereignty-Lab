@@ -4,7 +4,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-import '../main.dart' show ClientWsHub, FamilySanctuaryScreen, LobbyScreen, defaultWsUrl;
+import '../main.dart'
+    show ClientWsHub, FamilySanctuaryScreen, HardwareIdentity, LobbyScreen, defaultWsUrl;
 
 /// Daily Reconnect — Nate-fronted connection ritual (TOP_TIER gated).
 class DailyReconnectScreen extends StatefulWidget {
@@ -129,6 +130,7 @@ class _DailyReconnectScreenState extends State<DailyReconnectScreen> {
     try {
       ClientWsHub.channel?.sink.close();
     } catch (_) {}
+    HardwareIdentity().clearPersistedSession();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LobbyScreen()),

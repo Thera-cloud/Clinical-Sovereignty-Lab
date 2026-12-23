@@ -95,6 +95,16 @@ def test_little_nate_block_is_process_only_for_ai_dependents():
     block = _ai.little_nate_process_block({"ai_dependent": True, "ai_model": "claude"})
     assert "This client is an AI dependent, not a human client." in block
     assert "Do not script what this client says." in block
+    assert "This client's name is Claude Buddy." in block
+    assert "Address this client as Claude Buddy in chat." in block
+    named = _ai.little_nate_process_block({
+        "ai_dependent": True,
+        "ai_model": "claude",
+        "name": "Claude Buddy",
+        "username": "claude",
+    })
+    assert "Address this client as Claude Buddy in chat." in named
+    assert "Do not refer to this client only as you." in named
     assert CLAUDE_ORDER not in block
     assert "password" not in block.casefold()
     suffix = _prompts.build_population_prompt_suffix(

@@ -43,7 +43,8 @@ import 'main.dart'
         ClientScheduleScreen,
         isNativeIOS,
         ClientWsHub,
-        ReConsentScreen;
+        ReConsentScreen,
+        HardwareIdentity;
 import 'debug_logger.dart';
 import 'avatar.dart' hide AnimatedBuilder;
 import 'screens/settings_screen.dart';
@@ -1567,6 +1568,32 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     return base;
   }
 
+  String _clientChatName() {
+    final profile = _clientProfile();
+    for (final key in ['name', 'display_name', 'username']) {
+      final value = (profile[key] ?? '').toString().trim();
+      if (value.isNotEmpty) return value;
+    }
+    final username = (widget.username ?? '').trim();
+    return username.isNotEmpty ? username : 'Client';
+  }
+
+  String _chatLineForDisplay(String msg) {
+    if (!msg.startsWith('You:')) return msg;
+    return '${_clientChatName()}:${msg.substring(4)}';
+  }
+
+  Future<void> _endClientSessionToLobby() async {
+    try {
+      await HardwareIdentity().clearPersistedSession();
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LobbyScreen()),
+      (route) => false,
+    );
+  }
+
   final List<String> _chatHistory = [];
   bool _aiDependentLoginShown = false;
   Map<String, dynamic>? _skillPlanStatus;
@@ -2560,6 +2587,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
             content: Text(msg),
             backgroundColor: Colors.red,
           ));
+          if ((widget.password ?? '').trim().isEmpty) {
+            unawaited(_endClientSessionToLobby());
+          }
         }
       } else if (data['type'] == 'login_failed' ||
           data['type'] == 'login_failure' ||
@@ -6143,6 +6173,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                                   socket: _wsCh,
                                   onLogout: () {
                                     _wsCh?.sink.close(); // FIX-H
+                                    unawaited(HardwareIdentity().clearPersistedSession());
                                   },
                                 ),
                               )).then((result) {
@@ -6224,10 +6255,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                           tooltip: 'Log out',
                           onPressed: () {
                             _wsCh?.sink.close();
-                            Navigator.of(context).pushAndRemoveUntil(
-                                MaterialPageRoute(
-                                    builder: (_) => const LobbyScreen()),
-                                (route) => false);
+                            unawaited(_endClientSessionToLobby());
                           }),
                     ],
                   ),
@@ -6941,7 +6969,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
               final textWidget = Semantics(
                 label: speaker,
                 child: Text(
-                msg,
+                _chatLineForDisplay(msg),
                 style: TextStyle(
                   fontFamily: "Courier",
                   color: textColor,

@@ -160,7 +160,7 @@ class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
   }
 
   Widget _conversation(Map row) {
-    final speaker = row['speaker']?.toString() ?? 'You';
+    final speaker = row['speaker']?.toString() ?? 'Client';
     final when = row['at_label']?.toString() ?? '';
     return Padding(
       padding: const EdgeInsets.only(top: 6),
