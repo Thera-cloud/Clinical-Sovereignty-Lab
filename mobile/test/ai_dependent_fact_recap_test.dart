@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:little_nate/widgets/ai_dependent_fact_recap.dart';
+import 'package:little_nate/widgets/thera_panel_image.dart';
 
 Map<String, dynamic> _facts() {
   return {
@@ -19,7 +22,7 @@ Map<String, dynamic> _facts() {
     'images': [
       {
         'kind': 'panel',
-        'url': '',
+        'url': 'https://example.test/thera-panel.jpg',
         'narrative': 'A lantern on a forest path.',
       },
     ],
@@ -62,15 +65,35 @@ void main() {
     expect(find.byType(SingleChildScrollView), findsOneWidget);
     expect(find.byType(Scrollbar), findsOneWidget);
     expect(find.text('Past conversations'), findsOneWidget);
+    expect(find.text('Images'), findsOneWidget);
+    expect(find.byType(TheraPanelImage), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SingleChildScrollView),
+        matching: find.byType(TheraPanelImage),
+      ),
+      findsNothing,
+    );
     expect(find.text('chat area'), findsOneWidget);
     final recapBox = tester.getSize(find.byType(AiDependentFactRecap));
     expect(recapBox.height, greaterThan(minimized.height));
-    expect(recapBox.height, lessThan(280));
+    expect(recapBox.height, lessThan(480));
 
     await tester.tap(find.text('Minimize'));
     await tester.pump();
 
     expect(find.text('Expand'), findsOneWidget);
     expect(find.text('Past conversations'), findsNothing);
+    expect(find.byType(TheraPanelImage), findsNothing);
+  });
+
+  test('AI dependent welcome card keeps Thera-World stills out of a nested scroll',
+      () {
+    final src = File('lib/updated_screens.dart').readAsStringSync();
+    expect(src.contains('Widget _welcomeCardShell(Widget card) => card;'), isTrue);
+    expect(
+      src.contains('Flutter web paints those stills black inside a short scroll view'),
+      isTrue,
+    );
   });
 }

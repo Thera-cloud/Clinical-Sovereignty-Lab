@@ -111,21 +111,30 @@ class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
                         else if (conversations is List)
                           for (final row in conversations)
                             if (row is Map) _conversation(row),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Images',
-                          style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
-                        ),
-                        if (facts['images_fact'] != null)
-                          _fact(facts['images_fact'])
-                        else if (images is List)
-                          for (final row in images)
-                            if (row is Map) _image(row),
+                        if (facts['images_fact'] != null) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Images',
+                            style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
+                          ),
+                          _fact(facts['images_fact']),
+                        ],
                       ],
                     ),
                   ),
                 ),
               ),
+            // Flutter web paints Thera-World stills black inside this short
+            // scroll, so the pictures sit under the facts instead of in it.
+            if (!_minimized && facts['images_fact'] == null && images is List) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Images',
+                style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
+              ),
+              for (final row in images.take(2))
+                if (row is Map) _image(row),
+            ],
           ],
         ),
       ),
