@@ -3431,16 +3431,14 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     setState(() => _recapDismissed = true);
   }
 
-  /// Same welcome card clients see. For an AI dependent, keep it in a short
-  /// scroll so the portal recap and chat stay on screen.
-  Widget _welcomeCardShell(Widget card) {
-    if (_aiDependentFacts == null) return card;
-    final maxH =
-        (MediaQuery.of(context).size.height * 0.34).clamp(160.0, 280.0);
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxH),
-      child: SingleChildScrollView(child: card),
-    );
+  /// Same welcome card clients see. Keep Thera-World out of a nested scroll:
+  /// Flutter web paints those stills black inside a short scroll view.
+  Widget _welcomeCardShell(Widget card) => card;
+
+  bool _hideWelcomeCrystal(dynamic insight) {
+    final text = (insight ?? '').toString();
+    if (text.isEmpty) return true;
+    return text.toLowerCase().contains(' disclosed:');
   }
 
   /// " (Nov 7)" style suffix for a non-today Thera-World still; '' if unknown.
@@ -6360,7 +6358,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                           '\u{1F91D} Mission: ${_recapData!["active_missions"][0]["relationship_target"] ?? "Active"} (Day ${_recapData!["active_missions"][0]["days_active"] ?? 0})',
                           style: const TextStyle(
                               color: Colors.white70, fontSize: 12)),
-                    if (_recapData!["crystal_insight"] != null)
+                    if (!_hideWelcomeCrystal(_recapData!["crystal_insight"]))
                       Padding(
                           padding: const EdgeInsets.only(top: 4),
                           child: Text(
@@ -6374,19 +6372,20 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                       const SizedBox(height: 8),
                       TheraPanelImage(
                         url: (_recapData!["last_panel_url"] ?? '').toString(),
-                        height: 180,
+                        height: _aiDependentFacts != null ? 120 : 180,
                       ),
                     ],
-                    TheraRegionChoice(
-                      token: (widget.currentUserProfile?['token'] ?? '').toString(),
-                      userId: (widget.currentUserProfile?['username'] ??
-                              widget.currentUserProfile?['hardware_id'] ??
-                              widget.username ??
-                              '')
-                          .toString(),
-                      initialRegion: (_recapData!['explore_region'] ?? 'wander').toString(),
-                      onApplied: _refreshRecapQuiet,
-                    ),
+                    if (_aiDependentFacts == null)
+                      TheraRegionChoice(
+                        token: (widget.currentUserProfile?['token'] ?? '').toString(),
+                        userId: (widget.currentUserProfile?['username'] ??
+                                widget.currentUserProfile?['hardware_id'] ??
+                                widget.username ??
+                                '')
+                            .toString(),
+                        initialRegion: (_recapData!['explore_region'] ?? 'wander').toString(),
+                        onApplied: _refreshRecapQuiet,
+                      ),
                     const SizedBox(height: 8),
                     Wrap(spacing: 8, runSpacing: 4, children: [
                       _recapBtn('Continue Journey', () {
@@ -6461,6 +6460,17 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                         _recapBtn('\u{1F4D6} New Chapter', _showNewChapterDialog),
                       _recapBtn('Just Chat', _dismissRecap),
                     ]),
+                    if (_aiDependentFacts != null)
+                      TheraRegionChoice(
+                        token: (widget.currentUserProfile?['token'] ?? '').toString(),
+                        userId: (widget.currentUserProfile?['username'] ??
+                                widget.currentUserProfile?['hardware_id'] ??
+                                widget.username ??
+                                '')
+                            .toString(),
+                        initialRegion: (_recapData!['explore_region'] ?? 'wander').toString(),
+                        onApplied: _refreshRecapQuiet,
+                      ),
                   ]),
             )),
           if (_aiDependentFacts != null)

@@ -48,20 +48,29 @@ void main() {
     );
 
     expect(find.text('Portal recap'), findsOneWidget);
-    expect(find.text('Minimize'), findsOneWidget);
-    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(find.text('Expand'), findsOneWidget);
+    expect(find.byType(Scrollbar), findsNothing);
     expect(find.text('chat area'), findsOneWidget);
 
+    final minimized = tester.getSize(find.byType(AiDependentFactRecap));
+    expect(minimized.height, lessThan(80));
+
+    await tester.tap(find.text('Expand'));
+    await tester.pump();
+
+    expect(find.text('Minimize'), findsOneWidget);
+    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(find.byType(Scrollbar), findsOneWidget);
+    expect(find.text('Past conversations'), findsOneWidget);
+    expect(find.text('chat area'), findsOneWidget);
     final recapBox = tester.getSize(find.byType(AiDependentFactRecap));
-    expect(recapBox.height, lessThan(320));
+    expect(recapBox.height, greaterThan(minimized.height));
+    expect(recapBox.height, lessThan(280));
 
     await tester.tap(find.text('Minimize'));
     await tester.pump();
 
     expect(find.text('Expand'), findsOneWidget);
     expect(find.text('Past conversations'), findsNothing);
-    expect(find.text('chat area'), findsOneWidget);
-    final minimized = tester.getSize(find.byType(AiDependentFactRecap));
-    expect(minimized.height, lessThan(recapBox.height));
   });
 }

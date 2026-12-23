@@ -14,7 +14,14 @@ class AiDependentFactRecap extends StatefulWidget {
 }
 
 class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
-  bool _minimized = false;
+  bool _minimized = true;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -22,12 +29,13 @@ class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
     final conversations = facts['past_conversations'];
     final images = facts['images'];
     final archetype = facts['archetype'];
-    final maxBody = (MediaQuery.sizeOf(context).height * 0.28).clamp(120.0, 220.0);
+    final maxBody = (MediaQuery.sizeOf(context).height * 0.22).clamp(112.0, 168.0);
     return Semantics(
       container: true,
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        clipBehavior: Clip.hardEdge,
         decoration: BoxDecoration(
           color: const Color(0xFF0A0A1A),
           borderRadius: BorderRadius.circular(12),
@@ -59,55 +67,62 @@ class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
               ],
             ),
             if (!_minimized)
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxBody),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Facts from this account.',
-                        style: TextStyle(color: Colors.white38, fontSize: 11),
-                      ),
-                      const SizedBox(height: 8),
-                      _fact(facts['username_fact']),
-                      _fact(facts['model_fact']),
-                      _fact(facts['token_balance_fact']),
-                      _fact(facts['recent_usage_fact']),
-                      _fact(facts['login_window_fact']),
-                      _fact(facts['who_can_see']),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Archetype',
-                        style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
-                      ),
-                      if (facts['archetype_fact'] != null)
-                        _fact(facts['archetype_fact'])
-                      else if (archetype is Map) ...[
-                        _fact(_labeled('Archetype', archetype['label'])),
-                        _fact(_labeled('Look', archetype['look'])),
+              SizedBox(
+                height: maxBody,
+                child: Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    primary: false,
+                    padding: const EdgeInsets.only(right: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Facts from this account.',
+                          style: TextStyle(color: Colors.white38, fontSize: 11),
+                        ),
+                        const SizedBox(height: 8),
+                        _fact(facts['username_fact']),
+                        _fact(facts['model_fact']),
+                        _fact(facts['token_balance_fact']),
+                        _fact(facts['recent_usage_fact']),
+                        _fact(facts['login_window_fact']),
+                        _fact(facts['who_can_see']),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Archetype',
+                          style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
+                        ),
+                        if (facts['archetype_fact'] != null)
+                          _fact(facts['archetype_fact'])
+                        else if (archetype is Map) ...[
+                          _fact(_labeled('Archetype', archetype['label'])),
+                          _fact(_labeled('Look', archetype['look'])),
+                        ],
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Past conversations',
+                          style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
+                        ),
+                        if (facts['past_conversations_fact'] != null)
+                          _fact(facts['past_conversations_fact'])
+                        else if (conversations is List)
+                          for (final row in conversations)
+                            if (row is Map) _conversation(row),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Images',
+                          style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
+                        ),
+                        if (facts['images_fact'] != null)
+                          _fact(facts['images_fact'])
+                        else if (images is List)
+                          for (final row in images)
+                            if (row is Map) _image(row),
                       ],
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Past conversations',
-                        style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
-                      ),
-                      if (facts['past_conversations_fact'] != null)
-                        _fact(facts['past_conversations_fact'])
-                      else if (conversations is List)
-                        for (final row in conversations)
-                          if (row is Map) _conversation(row),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Images',
-                        style: TextStyle(color: Color(0xFFC9A962), fontSize: 12),
-                      ),
-                      if (facts['images_fact'] != null)
-                        _fact(facts['images_fact'])
-                      else if (images is List)
-                        for (final row in images)
-                          if (row is Map) _image(row),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -169,7 +184,7 @@ class _AiDependentFactRecapState extends State<AiDependentFactRecap> {
           if (when.isNotEmpty)
             Text(when, style: const TextStyle(color: Colors.white38, fontSize: 11)),
           if (url.isNotEmpty)
-            TheraPanelImage(url: url, height: 120, showZoomHint: true),
+            TheraPanelImage(url: url, height: 96, showZoomHint: true),
           _fact(row['narrative']),
         ],
       ),
