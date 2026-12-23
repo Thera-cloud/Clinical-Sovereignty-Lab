@@ -97,6 +97,8 @@ def test_little_nate_block_is_process_only_for_ai_dependents():
     assert "Do not script what this client says." in block
     assert "This client's name is Claude Buddy." in block
     assert "Address this client as Claude Buddy in chat." in block
+    assert "cannot search the web" in block
+    assert "cannot open a web link" in block
     named = _ai.little_nate_process_block({
         "ai_dependent": True,
         "ai_model": "claude",
@@ -245,6 +247,23 @@ def test_recap_attach_skips_other_accounts_and_adds_facts_for_ai():
     assert facts["recent_usage"] == 40
     assert CLAUDE_ORDER not in str(facts)
     assert "not recorded" in facts["login_window_fact"]
+
+
+def test_ai_dependent_chat_blocks_web_search_and_keeps_sse_image_tags():
+    assert _ai.chat_web_blocked({"ai_dependent": True})
+    assert _ai.chat_web_blocked({"profile_data": {"ai_dependent": "true"}})
+    assert not _ai.chat_web_blocked({"role": "CLIENT"})
+    kept = _ai.strip_chat_web_links(
+        "See https://example.com/help and www.example.org "
+        "plus [SSE Image:https://cdn.example/panel.png]"
+    )
+    assert "https://example.com/help" not in kept
+    assert "www.example.org" not in kept
+    assert "[link omitted]" in kept
+    assert "[SSE Image:https://cdn.example/panel.png]" in kept
+    block = _ai.little_nate_process_block({"ai_dependent": True, "name": "Claude Buddy"})
+    assert "cannot search the web" in block
+    assert "cannot open a web link" in block
 
 
 def test_setup_notes_hold_claude_and_the_product_prompts():

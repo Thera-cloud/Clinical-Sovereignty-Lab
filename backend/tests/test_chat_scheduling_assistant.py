@@ -29,6 +29,8 @@ def test_detect_intent_positive(text):
     "",
     "I feel really anxious today and don't know why",
     "tell me about my mother",
+    "when there's time",
+    "we can talk when there's time",
     "x" * 401,  # long disclosure is therapy, not scheduling
 ])
 def test_detect_intent_negative(text):

@@ -182,6 +182,7 @@ def _scrub(text: str) -> str:
     out = text or ""
     for w in _LINGUISTIC_BAN:
         out = re.sub(rf"\b{re.escape(w)}\b", "", out, flags=re.I)
+    out = re.sub(r"companion into the wound,?\s*", "", out, flags=re.I)
     return re.sub(r"\s{2,}", " ", out).replace(" ,", ",").replace(" .", ".").strip()
 
 
@@ -658,7 +659,8 @@ _LLM_SYSTEM = (
     "Speak as 'I' to 'you'; address them by FIRST NAME only, never in the third person. "
     "Keep every fact, quote, and topic from the draft — invent nothing, drop nothing important. "
     "Keep the draft's opening greeting line. Never say phase names (stabilize, process, consolidate, thrive, generative), "
-    "'growth phase', time zones, or 'UTC'. Never use liminal, threshold, aching, tapestry, or 'journey through'. "
+    "'growth phase', time zones, or 'UTC'. Never use liminal, threshold, aching, tapestry, 'journey through', "
+    "or 'companion into the wound'. "
     "Present tense, short sentences, warm and direct. "
     "Return STRICT JSON only: {\"greeting\": str (<=1200 chars)}."
 )
@@ -666,7 +668,7 @@ _LLM_SYSTEM = (
 # If the polished text leaks any of these, the template is the safer voice.
 _POLISH_LEAK = re.compile(
     r"\b(UTC|GMT|growth phase|sub[- ]?state|stabilize|consolidate|generative|thrive phase|process phase|pgsd|"
-    r"crystal|signal|confidence|domain)\b", re.I,
+    r"crystal|signal|confidence|domain|companion into the wound)\b", re.I,
 )
 
 
@@ -697,7 +699,6 @@ async def _llm_polish(app_state: Any, s: EntrySignals, drafts: Dict[str, str]) -
         prompt = json.dumps({
             "client_first_name": _first(s.display_name),
             "moment": f"{s.weekday} {_human_day_part(s.day_part)}",
-            "your_register_right_now": gp.framework_for(s.phase).ln_register,
             "draft": drafts.get("welcome") or " ".join(p for p in drafts.values() if p),
         }, ensure_ascii=False)
         t0 = datetime.now(timezone.utc)
@@ -783,7 +784,7 @@ async def _cached(db_pool: Any, username: str) -> Optional[EntryGreeting]:
         except Exception:
             panel = sigs.get("thera_panel")
     return EntryGreeting(
-        username=username, welcome=r["part_welcome"] or "", prime=r["part_prime"] or "", direction=r["part_direction"] or "",
+        username=username, welcome=_scrub(r["part_welcome"] or ""), prime=_scrub(r["part_prime"] or ""), direction=_scrub(r["part_direction"] or ""),
         day_part=r["day_part"] or "midday", local_hour=int(r["local_hour"] or 12), growth_phase=r["growth_phase"] or gp.DEFAULT_PHASE,
         thera_panel_id=r["thera_panel_id"], thera_panel=panel, cached=True,
         generated_by=sigs.get("generated_by", "template"), greeted_at=r["greeted_at"].isoformat() if r["greeted_at"] else None,

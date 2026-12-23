@@ -9615,9 +9615,17 @@ class AzureCortex:
         
         # === WEB SEARCH INJECTION (Security-hardened) ===
         web_search_context = ""
+        _ai_web_blocked = False
+        try:  # QUANTUM-CRYSTAL-ARCH — AI dependent chat cannot search the web
+            from app.services.ai_dependent_instructions import chat_web_blocked, CHAT_WEB_BLOCKED_CONTEXT
+            _ai_web_blocked = chat_web_blocked(profile)
+            if _ai_web_blocked:
+                web_search_context = CHAT_WEB_BLOCKED_CONTEXT
+        except Exception:
+            _ai_web_blocked = False
         _is_search_synthesis = user_text.startswith("[SEARCH SYNTHESIS]")  # QUANTUM-CRYSTAL-ARCH
         try:
-            if not is_dojo_simulation and not _is_search_synthesis and search_proxy.is_available:
+            if not _ai_web_blocked and not is_dojo_simulation and not _is_search_synthesis and search_proxy.is_available:
                 _lower = user_text.lower().strip()
                 _search_triggers = [
                     "search for ", "search up ", "look up ", "search the web",
@@ -9725,7 +9733,7 @@ class AzureCortex:
             print(f">>> [WEB SEARCH] Error (non-fatal): {_ws_err}")
 
         # QUANTUM-CRYSTAL-ARCH — Merge persisted search context from prior searches
-        if get_search_context and not web_search_context:
+        if get_search_context and not web_search_context and not _ai_web_blocked:
             _persisted = get_search_context(uid)
             if _persisted:
                 web_search_context = _persisted
@@ -13034,6 +13042,16 @@ class AzureCortex:
         # Admin Contact Shield: redact protected PII before transmission
         text = _admin_shield.redact(text)
         text = _strip_reasoning_wire(text)
+        try:  # QUANTUM-CRYSTAL-ARCH — AI dependent chat cannot carry an openable web link
+            from app.services.ai_dependent_instructions import is_ai_dependent, strip_chat_web_links
+            for _rv in _registry_cache.values():
+                _p = (_rv or {}).get("profile") or {}
+                if _p.get("hardware_id") == uid or _p.get("username") == uid:
+                    if is_ai_dependent(_p):
+                        text = strip_chat_web_links(text)
+                    break
+        except Exception:
+            pass
         if uid in self.sockets:
             # #region agent log
             _socket_count = len(self.sockets[uid])
@@ -29207,6 +29225,13 @@ Coach Reflection on Session {session_id}:
                         "error": "Not authenticated"
                     }))
                 elif current_profile.get("role") == "CLIENT":
+                    try:  # QUANTUM-CRYSTAL-ARCH — AI dependent cannot search the web
+                        from app.services.ai_dependent_instructions import chat_web_blocked, CHAT_WEB_BLOCKED_REPLY
+                        if chat_web_blocked(current_profile):
+                            await websocket.send(json.dumps({"type": "search_error", "error": CHAT_WEB_BLOCKED_REPLY}))
+                            continue
+                    except Exception:
+                        pass
                     # Clients get direct search results (no approval pipeline)
                     query = d.get("query", "").strip()
                     if not query:
@@ -29563,6 +29588,13 @@ Coach Reflection on Session {session_id}:
             # --- Client approves web search consent --- # QUANTUM-CRYSTAL-ARCH
             elif t == "search_consent_approved":
                 if current_profile and current_profile.get("role") == "CLIENT":
+                    try:  # QUANTUM-CRYSTAL-ARCH — AI dependent cannot approve a web search
+                        from app.services.ai_dependent_instructions import chat_web_blocked, CHAT_WEB_BLOCKED_REPLY
+                        if chat_web_blocked(current_profile):
+                            await websocket.send(json.dumps({"type": "nate_response", "text": CHAT_WEB_BLOCKED_REPLY}))
+                            continue
+                    except Exception:
+                        pass
                     _cq = d.get("query", "").strip()
                     if _cq and search_proxy.is_available:
                         search_proxy.audit.log_event("client_consent_search", uid, query=_cq)

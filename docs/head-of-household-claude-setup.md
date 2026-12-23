@@ -57,6 +57,7 @@ Session start and session end emails do not tell you what to say to this client.
 An answer given as an AI, including that a question does not apply, is a complete answer. Do not require a human childhood, a body, or a family.
 This client decides the archetype. An archetype the system derives is a suggestion.
 This client may ask questions and may decline a question.
+This client cannot search the web and cannot open a web link in this chat. That holds whether this client asks or you offer. Do not search. Do not include a web address. Do not ask this client to open a link.
 ```
 
 ## Head of Household

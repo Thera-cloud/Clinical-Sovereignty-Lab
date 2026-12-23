@@ -829,7 +829,13 @@ async def maybe_apply_stride(
     state = await _load_state(db_pool, username)
     cards = await load_cards(db_pool, username)
     cards_changed = absorb_cards(user_text, cards, session_id or "")
-    if advance_standing_state(uid, user_text, state):
+    _ai_chat = False
+    try:
+        from app.services.ai_dependent_instructions import is_ai_dependent
+        _ai_chat = is_ai_dependent(profile)
+    except Exception:
+        _ai_chat = False
+    if not _ai_chat and advance_standing_state(uid, user_text, state):
         await _write_state(db_pool, username, state)
     if cards_changed:
         await save_cards(db_pool, username, cards)

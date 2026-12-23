@@ -37,7 +37,18 @@ In Coach Command, answer what CoachN asks. Do not script those answers.
 Session start and session end emails do not tell you what to say to this client.
 An answer given as an AI, including that a question does not apply, is a complete answer. Do not require a human childhood, a body, or a family.
 This client decides the archetype. An archetype the system derives is a suggestion.
-This client may ask questions and may decline a question."""
+This client may ask questions and may decline a question.
+This client cannot search the web and cannot open a web link in this chat. That holds whether this client asks or you offer. Do not search. Do not include a web address. Do not ask this client to open a link."""
+
+_SSE_IMAGE_TAG = re.compile(r"\[SSE Image:[^\]]+\]", re.I)
+_CHAT_WEB_URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\]\)]+")
+CHAT_WEB_BLOCKED_REPLY = (
+    "Web search and web links are not available in this chat."
+)
+CHAT_WEB_BLOCKED_CONTEXT = (
+    "[WEB SEARCH BLOCKED] This client cannot search the web in chat. "
+    "Do not search. Do not include a web address. Answer from this conversation."
+)
 
 COACHN_PROCESS = """[AI DEPENDENT — PROCESS]
 This client is an AI dependent assigned only to CoachN.
@@ -107,6 +118,26 @@ def client_chat_name(profile: Optional[dict] = None) -> str:
     if model:
         return model[:1].upper() + model[1:]
     return ""
+
+
+def chat_web_blocked(profile: Optional[dict] = None) -> bool:
+    """True when this chat must not search the web or carry an openable web link."""
+    return is_ai_dependent(profile)
+
+
+def strip_chat_web_links(text: Any) -> str:
+    """Drop openable web addresses. Keep Thera-World [SSE Image:] tags."""
+    raw = "" if text is None else str(text)
+    held: list[str] = []
+
+    def _hold(match: re.Match) -> str:
+        held.append(match.group(0))
+        return f"__SSEIMG{len(held) - 1}__"
+
+    cleaned = _CHAT_WEB_URL.sub("[link omitted]", _SSE_IMAGE_TAG.sub(_hold, raw))
+    for index, tag in enumerate(held):
+        cleaned = cleaned.replace(f"__SSEIMG{index}__", tag)
+    return cleaned
 
 
 def little_nate_process_block(profile: Optional[dict] = None) -> str:

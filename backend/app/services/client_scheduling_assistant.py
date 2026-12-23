@@ -32,7 +32,7 @@ _BOOK_VERBS = re.compile(
     r"\b(book|schedule|set\s*up|reserve|make|arrange)\b", re.IGNORECASE
 )
 _SESSION_NOUNS = re.compile(
-    r"\b(session|appointment|appt|meeting|call|time)\b", re.IGNORECASE
+    r"\b(session|appointment|appt|meeting)\b", re.IGNORECASE
 )
 _COACH_REF = re.compile(r"\b(coach|my\s+coach)\b", re.IGNORECASE)
 _AVAIL_Q = re.compile(
@@ -54,7 +54,10 @@ def detect_intent(text: str) -> Optional[str]:
     if len(t) > 400:  # long disclosures are therapy, not scheduling
         return None
     has_book = bool(_BOOK_VERBS.search(t) and (_SESSION_NOUNS.search(t) or _COACH_REF.search(t)))
-    has_avail = bool(_AVAIL_Q.search(t) and (_COACH_REF.search(t) or _SESSION_NOUNS.search(t)))
+    has_avail = bool(
+        _AVAIL_Q.search(t)
+        and (_COACH_REF.search(t) or _SESSION_NOUNS.search(t))
+    )
     if has_book or has_avail:
         return "schedule"
     return None

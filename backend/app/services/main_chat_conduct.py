@@ -24,7 +24,7 @@ _REFUSE_RE = re.compile(
     re.I,
 )
 _IDENTITY_RE = re.compile(
-    r"\b(?:be (?:a|an|my)|act as|talk to me like|talk like|speak as|"
+    r"\b(?:be (?:a|an) (?!little\b)|be my|act as|talk to me like|talk like|speak as|"
     r"you are (?:now )?my)\b",
     re.I,
 )

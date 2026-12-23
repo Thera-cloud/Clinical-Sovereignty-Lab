@@ -1579,8 +1579,32 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   }
 
   String _chatLineForDisplay(String msg) {
-    if (!msg.startsWith('You:')) return msg;
-    return '${_clientChatName()}:${msg.substring(4)}';
+    final line = !msg.startsWith('You:')
+        ? msg
+        : '${_clientChatName()}:${msg.substring(4)}';
+    if (!AiDependentPortal.isAiDependent(_clientProfile())) {
+      return line;
+    }
+    return _omitAiDependentChatWebLinks(line);
+  }
+
+  String _omitAiDependentChatWebLinks(String text) {
+    final held = <String>[];
+    final masked = text.replaceAllMapped(
+      RegExp(r'\[SSE Image:[^\]]+\]', caseSensitive: false),
+      (match) {
+        held.add(match.group(0) ?? '');
+        return '__SSEIMG${held.length - 1}__';
+      },
+    );
+    var cleaned = masked.replaceAll(
+      RegExp(r'\b(?:https?://|www\.)[^\s<>\]\)]+', caseSensitive: false),
+      '[link omitted]',
+    );
+    for (var i = 0; i < held.length; i++) {
+      cleaned = cleaned.replaceAll('__SSEIMG${i}__', held[i]);
+    }
+    return cleaned;
   }
 
   Future<void> _endClientSessionToLobby() async {
@@ -2438,6 +2462,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
           );
         }
       } else if (data['type'] == 'search_consent_request') {
+        if (AiDependentPortal.isAiDependent(_clientProfile())) {
+          return;
+        }
         final query = data['query'] ?? '';
         if (query.isNotEmpty && mounted) {
           showDialog(
@@ -3466,9 +3493,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   Widget _welcomeCardShell(Widget card) => card;
 
   bool _hideWelcomeCrystal(dynamic insight) {
-    final text = (insight ?? '').toString();
+    if (AiDependentPortal.isAiDependent(_clientProfile())) return true;
+    final text = (insight ?? '').toString().toLowerCase();
     if (text.isEmpty) return true;
-    return text.toLowerCase().contains(' disclosed:');
+    return text.contains(' disclosed:') ||
+        text.contains('insight crystal') ||
+        text.contains('clinical insight');
   }
 
   /// " (Nov 7)" style suffix for a non-today Thera-World still; '' if unknown.

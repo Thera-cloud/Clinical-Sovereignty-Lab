@@ -24,6 +24,8 @@ def test_capture_identity_role_subject_circumstance():
     assert advance_standing_state("u1", "be a comedian when you chat with me", state) is True
     assert state["confirmed"] is False
     assert identity_line("joke with me") == ""
+    assert identity_line("It would be a little funny to do it latherly.") == ""
+    assert extract_standing_candidate("It would be a little funny to do it latherly.") == ""
     cards = []
     assert absorb_cards("joke with me", cards, "sess") is True
     assert cards[0]["kind"] == "circumstance" and cards[0]["confirmed"] is False

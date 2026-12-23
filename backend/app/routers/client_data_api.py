@@ -863,9 +863,10 @@ async def get_standing_request(request: Request, user: dict = Depends(_require_a
         return {"text": "", "confirmed": False, "theraworld_in_chat": False, "available": False}
     if not row:
         return {"text": "", "confirmed": False, "theraworld_in_chat": False, "available": True}
+    confirmed = bool(row["confirmed"])
     return {
-        "text": row["standing_request"] or "",
-        "confirmed": bool(row["confirmed"]),
+        "text": (row["standing_request"] or "") if confirmed else "",
+        "confirmed": confirmed,
         "theraworld_in_chat": bool(row["theraworld_in_chat"]),
         "available": True,
     }

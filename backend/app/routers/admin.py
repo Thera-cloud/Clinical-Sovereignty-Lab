@@ -6490,9 +6490,10 @@ async def sse_client_recap(request: Request, _user: dict = Depends(_sse_auth)):
     result: dict = {"user_name": _display_name, "journey": None, "active_quests": [], "active_missions": [], "workbooks": [], "crystal_insight": None, "last_panel_url": None, "widget_content": None}
     try:
         async with pool.acquire() as conn:
+            _pid_row = None
             try:
                 _pid_row = await conn.fetchrow(
-                    "SELECT program_id, name FROM users "
+                    "SELECT program_id, name, profile_data FROM users "
                     "WHERE LOWER(username) = LOWER($1) AND deleted_at IS NULL",
                     uname,
                 )
@@ -6541,7 +6542,23 @@ async def sse_client_recap(request: Request, _user: dict = Depends(_sse_auth)):
             except Exception:
                 crystal = None
             if crystal:
-                result["crystal_insight"] = crystal[:200]
+                _insight = crystal[:200]
+                _low = _insight.lower()
+                _ai_recap = False
+                try:
+                    from app.services.ai_dependent_instructions import is_ai_dependent
+                    _ai_recap = is_ai_dependent(_user) or is_ai_dependent(
+                        {"profile_data": (_pid_row["profile_data"] if _pid_row else None)}
+                    )
+                except Exception:
+                    _ai_recap = False
+                if (
+                    not _ai_recap
+                    and " disclosed:" not in _low
+                    and "insight crystal" not in _low
+                    and "clinical insight" not in _low
+                ):
+                    result["crystal_insight"] = _insight
             # Panel of the day across BOTH pipelines (journey still + storyboard
             # daily panel). A journey-only read left Welcome pinned to a stale
             # still whenever the journey mint stopped (symbol gate / pause).

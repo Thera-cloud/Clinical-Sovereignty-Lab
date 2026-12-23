@@ -228,6 +228,12 @@ def test_cached_greeting_ignores_pre_blend_rows():
     assert eg.BLEND_V >= 2
 
 
+def test_greeting_scrub_drops_companion_into_the_wound():
+    cleaned = eg._scrub("Good morning. companion into the wound, steady, unhurried. I'll follow.")
+    assert "companion into the wound" not in cleaned.lower()
+    assert "Good morning" in cleaned
+
+
 def test_apply_growth_phase_turn_noop_when_flag_off_or_no_pool(monkeypatch):
     import asyncio
     from app.services.thrive import phase_resolver as pr
