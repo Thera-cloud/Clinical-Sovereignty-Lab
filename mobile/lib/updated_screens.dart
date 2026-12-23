@@ -2112,6 +2112,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
             : <String, dynamic>{};
         final merged = _clientProfile()..addAll(incoming);
         unawaited(_loadAiDependentLoginRecap(merged, tombstoneTok));
+        unawaited(_fetchRecap());
         unawaited(syncDataTombstones(tombstoneTok));
         _updateMetricsFromProfile(profile);
         _requestMetrics();
@@ -3222,6 +3223,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
             _aiDependentFacts =
                 facts is Map ? Map<String, dynamic>.from(facts) : null;
           });
+          if (facts is Map) _recapTimer?.cancel();
         }
       }
     } catch (_) {}
@@ -3252,10 +3254,15 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
             }
           });
         }
-        if (showWelcome) {
+        // AI dependents review the portal recap first. Keep the same welcome
+        // card clients see until they continue, instead of hiding it after 30s.
+        if (showWelcome && facts is! Map) {
+          _recapTimer?.cancel();
           _recapTimer = Timer(const Duration(seconds: 30), () {
             if (mounted) setState(() => _recapDismissed = true);
           });
+        } else if (facts is Map) {
+          _recapTimer?.cancel();
         }
       }
     } catch (_) {}
@@ -3422,6 +3429,18 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   void _dismissRecap() {
     _recapTimer?.cancel();
     setState(() => _recapDismissed = true);
+  }
+
+  /// Same welcome card clients see. For an AI dependent, keep it in a short
+  /// scroll so the portal recap and chat stay on screen.
+  Widget _welcomeCardShell(Widget card) {
+    if (_aiDependentFacts == null) return card;
+    final maxH =
+        (MediaQuery.of(context).size.height * 0.34).clamp(160.0, 280.0);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxH),
+      child: SingleChildScrollView(child: card),
+    );
   }
 
   /// " (Nov 7)" style suffix for a non-today Thera-World still; '' if unknown.
@@ -6283,11 +6302,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                 ]),
               ),
             ),
-          if (_aiDependentFacts != null)
-            AiDependentFactRecap(facts: _aiDependentFacts!),
           // Recap card — shown after login when journey data exists
           if (_recapData != null && !_recapDismissed && !_sseIntakePending)
-            Container(
+            _welcomeCardShell(Container(
               margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -6445,7 +6462,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                       _recapBtn('Just Chat', _dismissRecap),
                     ]),
                   ]),
-            ),
+            )),
+          if (_aiDependentFacts != null)
+            AiDependentFactRecap(facts: _aiDependentFacts!),
           // Thera-World symbol-safety review (intake turn 11) — pre-Aug-2026
           // clients answer once here; daily journey stills resume afterwards.
           if (_sseSymbolReviewPrompt.isNotEmpty && !_sseIntakePending)
