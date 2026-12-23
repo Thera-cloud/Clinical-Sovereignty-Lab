@@ -11,10 +11,10 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from app.services.ai_session_monitor import verify_viewer_token
-from app.services.api_server import get_current_user
+from app.services.ai_session_monitor import coach_portal_notice_url, verify_viewer_token
+from app.services.api_server import get_current_user, require_coach
 
 router = APIRouter(prefix="/api/ai-session-monitor", tags=["ai-session-monitor"])
 
@@ -90,6 +90,29 @@ def _sign_in_page(audience: str, token: str, message: str = "") -> str:
 </body></html>"""
 
 
+def _conversation_html(page: dict) -> str:
+    rows = page.get("conversations") or []
+    if not rows:
+        summary = html.escape(page.get("summary") or "")
+        return f"<pre>{summary}</pre>" if summary else "<p>No conversation history available.</p>"
+    blocks = []
+    for row in rows:
+        stamp = html.escape(str(row.get("timestamp") or ""))
+        user = html.escape(str(row.get("user") or ""))
+        ai = html.escape(str(row.get("ai") or ""))
+        who = html.escape(str(page.get("dependent_username") or "Client"))
+        piece = []
+        if stamp:
+            piece.append(f"<p>{stamp}</p>")
+        if user:
+            piece.append(f"<p><strong>{who}</strong>: {user}</p>")
+        if ai:
+            piece.append(f"<p><strong>Little Nate</strong>: {ai}</p>")
+        if piece:
+            blocks.append("<div>" + "".join(piece) + "</div>")
+    return "".join(blocks) or "<p>No conversation history available.</p>"
+
+
 def _summary_page(page: dict) -> str:
     points = page.get("key_points") or []
     items = "".join(f"<li>{html.escape(str(item))}</li>" for item in points) or "<li>None</li>"
@@ -99,8 +122,8 @@ def _summary_page(page: dict) -> str:
 </head><body>
 <p>{html.escape(page.get("event") or "")}</p>
 <p>Tokens left: {int(page.get("tokens_left") or 0)}</p>
-<h2>Summary</h2>
-<pre>{html.escape(page.get("summary") or "")}</pre>
+<h2>Conversations</h2>
+{_conversation_html(page)}
 <h2>Key points</h2>
 <ul>{items}</ul>
 </body></html>"""
@@ -166,12 +189,41 @@ async def _submit(request: Request, audience: str) -> HTMLResponse:
 
 @router.get("/coach")
 async def coach_notice(request: Request, token: str = ""):
-    return await _show(request, "coach", token or request.query_params.get("token") or "")
+    """Old coach notice links land on the original Coach Command sign-in."""
+    monitor = _monitor(request)
+    raw = token or request.query_params.get("token") or ""
+    if monitor is None or not raw:
+        return _html("This link is not valid.", 404)
+    if not await monitor.token_is_valid(raw, "coach"):
+        return _html("This link is not valid.", 404)
+    response = RedirectResponse(coach_portal_notice_url(raw), status_code=302)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @router.post("/coach")
 async def coach_sign_in(request: Request):
-    return await _submit(request, "coach")
+    """Coach notices open only after the original Coach Command sign-in."""
+    return await coach_notice(request, str((await request.form()).get("token") or ""))
+
+
+@router.get("/coach/notice")
+async def coach_notice_after_sign_in(
+    request: Request,
+    token: str = "",
+    user: dict = Depends(require_coach),
+):
+    monitor = _monitor(request)
+    raw = token or request.query_params.get("token") or ""
+    if monitor is None or not raw:
+        return JSONResponse({"detail": "This link is not valid."}, status_code=404)
+    username = str((user or {}).get("username") or "")
+    if (user or {}).get("is_audit"):
+        username = "CoachN"
+    page = await monitor.page_for_signed_in_coach(raw, username)
+    if not page:
+        return JSONResponse({"detail": "This link is not valid."}, status_code=404)
+    return JSONResponse(page)
 
 
 @router.get("/household")

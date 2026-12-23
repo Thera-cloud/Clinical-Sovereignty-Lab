@@ -96,6 +96,12 @@ class MemoryStore:
         rows = [t for t in self._matched(id_keys) if after_id < t["id"] <= up_to_id]
         return [dict(t) for t in sorted(rows, key=lambda t: t["id"])]
 
+    async def get_session(self, session_id):
+        for session in self.sessions:
+            if session["id"] == session_id:
+                return dict(session)
+        return None
+
     async def open_session(self, username):
         for session in self.sessions:
             if session["dependent_username"] == username and session.get("ended_at") is None:
@@ -277,8 +283,9 @@ async def test_start_end_quiet_and_expiration_emails_omit_the_talk():
         assert "I am here." not in body
         assert body.startswith("Session started\nTokens left: 480000\n")
         assert "summary" not in body.lower()
-    assert any("/api/ai-session-monitor/coach?token=" in body for body in _bodies(box))
+    assert any("https://coach.sovereignsanctuary.net/?ai_notice=" in body for body in _bodies(box))
     assert any("/api/ai-session-monitor/household?token=" in body for body in _bodies(box))
+    assert all("/api/ai-session-monitor/coach?" not in body for body in _bodies(box))
     notice = store.notices[-1]
     assert CLINICAL in notice["summary"]
 
@@ -350,6 +357,18 @@ def test_routes_require_sign_in_before_summary():
     store.passwords["CoachN"] = _hash("coach-secret")
     store.passwords["household"] = _hash("hoh-secret")
     notice_id = "notice-9"
+    store.dependents.append(_dep())
+    store.sessions.append({
+        "id": "sess",
+        "dependent_username": "claude",
+        "hoh_username": "household",
+        "started_at": NOW,
+        "last_activity_at": NOW,
+        "history_at_start": 0,
+        "history_high_water": 1,
+        "ended_at": NOW,
+    })
+    store.turns.append(_turn(1, CLINICAL, NOW))
     store.notices.append({
         "id": notice_id,
         "dependent_username": "claude",
@@ -367,23 +386,34 @@ def test_routes_require_sign_in_before_summary():
 
     coach_url = f"/api/ai-session-monitor/coach?token={coach_token}"
     hoh_url = f"/api/ai-session-monitor/household?token={hoh_token}"
-    blocked = client.get(coach_url)
-    assert blocked.status_code == 200
+    blocked = client.get(coach_url, follow_redirects=False)
+    assert blocked.status_code == 302
     assert CLINICAL not in blocked.text
-    assert "Sign in" in blocked.text
+    assert "coach.sovereignsanctuary.net" in blocked.headers["location"]
+    assert "ai_notice=" in blocked.headers["location"]
+    assert "Sign in as the CoachN" not in blocked.text
     assert client.get(f"/api/ai-session-monitor/household?token={coach_token}").status_code == 404
     assert client.get(f"/api/ai-session-monitor/coach?token={hoh_token}").status_code == 404
 
-    wrong = client.post(coach_url, data={"token": coach_token, "username": "household", "password": "hoh-secret"})
-    assert wrong.status_code == 401
-    assert CLINICAL not in wrong.text
+    unsigned = client.get(f"/api/ai-session-monitor/coach/notice?token={coach_token}")
+    assert unsigned.status_code == 401
+    assert CLINICAL not in unsigned.text
 
-    opened = client.post(coach_url, data={"token": coach_token, "username": "CoachN", "password": "coach-secret"})
+    app = client.app
+    app.dependency_overrides[get_current_user] = lambda: {
+        "username": "CoachN",
+        "role": "COACH",
+    }
+    opened = client.get(f"/api/ai-session-monitor/coach/notice?token={coach_token}")
     assert opened.status_code == 200
-    assert "Session ended" in opened.text
-    assert "Tokens left: 480000" in opened.text
-    assert CLINICAL in opened.text
-    assert "Key points" in opened.text
+    payload = opened.json()
+    assert payload["event"] == "Session ended"
+    assert payload["tokens_left"] == 480000
+    assert CLINICAL in payload["summary"]
+    assert payload["conversations"]
+    assert payload["conversations"][0]["user"] == CLINICAL
+    assert payload["conversations"][0]["ai"] == "I am here."
+    app.dependency_overrides.clear()
 
     household = client.post(hoh_url, data={"token": hoh_token, "username": "household", "password": "hoh-secret"})
     assert household.status_code == 200
