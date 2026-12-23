@@ -2930,6 +2930,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                                   onComplete: () {
                                     Navigator.pop(context);
                                     _checkSseIntake();
+                                    _refreshRecapQuiet();
                                   },
                                 ),
                               ));
@@ -6250,7 +6251,10 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                         onComplete: () => Navigator.pop(context),
                       ),
                     ));
-                if (mounted) _checkSseIntake();
+                if (mounted) {
+                  _checkSseIntake();
+                  _refreshRecapQuiet();
+                }
               },
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

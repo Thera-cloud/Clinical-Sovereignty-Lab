@@ -12,6 +12,7 @@ from app.services.ai_dependent import (
     is_not_applicable_answer,
     resolve_archetype_choice,
 )
+from app.sse.layer1_identity_forge import get_intake_prompt
 from app.services.intake_form_service import (
     get_client_intake,
     iter_identity_forge_pairs,
@@ -60,6 +61,14 @@ def test_question_and_not_applicable():
     assert not is_intake_question("This does not apply.")
 
 
+def test_intake_question_nine_is_not_called_the_last_one():
+    prompt = get_intake_prompt(9, "Claude")
+    assert "Last one" not in prompt
+    assert "Faith, spirit, God" in prompt
+    last = get_intake_prompt(11, "Claude")
+    assert "One last thing" in last
+
+
 def test_archetype_choice_accepts_suggestion_or_a_named_one():
     assert resolve_archetype_choice("yes", "sage")["archetype"] == "sage"
     assert resolve_archetype_choice("not warrior, sage", "explorer")["archetype"] == "sage"
@@ -68,6 +77,19 @@ def test_archetype_choice_accepts_suggestion_or_a_named_one():
     )
     assert custom["archetype"] == "custom"
     assert resolve_archetype_choice("This does not apply.", "sage") is None
+
+
+def test_custom_name_wins_when_the_suggestion_is_only_mentioned():
+    choice = resolve_archetype_choice(
+        "Explorer is close, but I'll name my own: Lamplighter. "
+        "An explorer goes out to find new ground for himself.",
+        "explorer",
+    )
+    assert choice["archetype"] == "custom"
+    assert choice["custom_name"] == "Lamplighter"
+    short = resolve_archetype_choice("Lamplighter", "explorer")
+    assert short["archetype"] == "custom"
+    assert short["custom_name"] == "Lamplighter"
 
 
 def test_question_turns_do_not_shift_the_eleven_answers():
@@ -129,6 +151,8 @@ async def test_ai_decides_archetype_after_suggestion():
     )
     assert chosen["complete"] is True
     assert chosen["archetype_hint"] == "sage"
+    assert "You chose sage" in chosen["nate_message"]
+    assert "Thank you for sharing that with me" in chosen["nate_message"]
 
 
 @pytest.mark.asyncio

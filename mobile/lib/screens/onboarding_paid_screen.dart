@@ -5,6 +5,7 @@ import 'dart:convert';
 import '../config/app_config.dart';
 import '../main.dart' show ClientScheduleScreen, isNativeIOS;
 import '../updated_screens.dart' show NeuralInterfaceV2;
+import '../widgets/thera_panel_image.dart';
 
 // =============================================================================
 // C2: Inner Chamber / Sovereign Circle Welcome Walkthrough
@@ -589,10 +590,13 @@ class IntakeConversationScreen extends StatefulWidget {
 class _IntakeCSState extends State<IntakeConversationScreen> {
   static const _bg = Color(0xFF050505), _cy = Color(0xFF4ECDC4), _gd = Color(0xFFC9A962), _ts = Color(0xFF888888);
   final _ctrl = TextEditingController();
+  final _focus = FocusNode();
   final _scr = ScrollController();
   final List<Map<String, String>> _msgs = [];
   List<Map<String, dynamic>> _hist = [];
   int _turn = 1; bool _busy = false, _done = false, _choosingArchetype = false;
+  String _closingImage = '';
+  String _chosenArchetype = '';
   bool get _ai => profileIsAiDependent(widget.profileWithToken);
   String get _uid => (widget.profileWithToken['hardware_id'] ?? widget.profileWithToken['id'] ?? '').toString();
   String get _name => (widget.profileWithToken['name'] ?? widget.profileWithToken['username'] ?? 'friend').toString();
@@ -601,6 +605,7 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
     var p = "Hi $_name. I'm Little Nate. Before we begin, I want to take a few minutes to get to know you — not through a form, but through a conversation. That's how I work. Is that okay?";
     if (_ai) p += aiIntakeOpeningNote;
     _msgs.add({'role': 'assistant', 'text': p}); _hist.add({'role': 'assistant', 'content': p});
+    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _focus.requestFocus(); });
   }
   Future<void> _send() async {
     final t = _ctrl.text.trim(); if (t.isEmpty || _busy || _done) return;
@@ -616,19 +621,25 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
         setState(() { _turn = d['turn'] ?? _turn; _msgs.add({'role': 'assistant', 'text': d['nate_message'] ?? ''});
           _hist = List<Map<String, dynamic>>.from(d['conversation_history'] ?? _hist);
           _choosingArchetype = d['awaiting_archetype_choice'] == true;
-          _done = complete; });
-        _down(); if (complete) { await Future.delayed(const Duration(seconds: 3)); if (mounted) widget.onComplete(); }
+          _done = complete;
+          _closingImage = (d['archetype_image_url'] ?? '').toString();
+          _chosenArchetype = (d['archetype_hint'] ?? '').toString();
+        });
+        _down();
       }
     } catch (e) { debugPrint('[Intake] $e'); }
-    if (mounted) setState(() => _busy = false);
+    if (mounted) {
+      setState(() => _busy = false);
+      if (!_done) _focus.requestFocus();
+    }
   }
   void _down() => Future.delayed(const Duration(milliseconds: 100), () {
     if (_scr.hasClients) _scr.animateTo(_scr.position.maxScrollExtent, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
   });
-  @override void dispose() { _ctrl.dispose(); _scr.dispose(); super.dispose(); }
+  @override void dispose() { _ctrl.dispose(); _focus.dispose(); _scr.dispose(); super.dispose(); }
   @override Widget build(BuildContext context) => Scaffold(backgroundColor: _bg,
     appBar: AppBar(backgroundColor: _bg, elevation: 0,
-      title: Text(_choosingArchetype ? 'Your archetype — you decide' : 'Getting to know you — $_turn/11', style: const TextStyle(color: _ts, fontSize: 14, fontFamily: 'DM Sans')),
+      title: Text(_done ? 'Your journey has begun' : (_choosingArchetype ? 'Your archetype — you decide' : 'Getting to know you — $_turn/11'), style: const TextStyle(color: _ts, fontSize: 14, fontFamily: 'DM Sans')),
       leading: IconButton(icon: const Icon(Icons.close, color: _ts), onPressed: () => Navigator.pop(context))),
     body: Column(children: [
       LinearProgressIndicator(value: _turn / 11, backgroundColor: Colors.white10, valueColor: const AlwaysStoppedAnimation(_cy), minHeight: 2),
@@ -646,6 +657,32 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
                 child: Text(m['text'] ?? '', style: TextStyle(color: n ? Colors.white : _gd, fontSize: 15, fontFamily: 'DM Sans', height: 1.5))))),
         ]));
       })),
+      if (_done) Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        decoration: const BoxDecoration(color: Color(0xFF0A0A0A), border: Border(top: BorderSide(color: Color(0xFF222222)))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (_chosenArchetype.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('Archetype stored: $_chosenArchetype',
+                  style: const TextStyle(color: _gd, fontSize: 13, fontFamily: 'DM Sans')),
+            ),
+          if (_closingImage.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: TheraPanelImage(url: _closingImage, height: 180, semanticLabel: 'Your archetype picture'),
+            ),
+          Semantics(
+            button: true,
+            label: 'Continue after intake',
+            child: TextButton(
+              onPressed: widget.onComplete,
+              child: const Text('Continue', style: TextStyle(color: _cy, fontSize: 15, fontFamily: 'DM Sans')),
+            ),
+          ),
+        ]),
+      ),
       if (!_done) Container(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
         decoration: const BoxDecoration(color: Color(0xFF0A0A0A), border: Border(top: BorderSide(color: Color(0xFF222222)))),
         child: Row(children: [
@@ -654,7 +691,7 @@ class _IntakeCSState extends State<IntakeConversationScreen> {
                 ? 'Archetype decision. The suggestion is not final. You decide.'
                 : 'Identity Forge answer. You can answer as an AI, say a question does not apply, or ask Little Nate a question.',
             textField: true,
-            child: TextField(controller: _ctrl, style: const TextStyle(color: Colors.white, fontSize: 15), maxLines: 3, minLines: 1,
+            child: TextField(controller: _ctrl, focusNode: _focus, autofocus: true, style: const TextStyle(color: Colors.white, fontSize: 15), maxLines: 3, minLines: 1,
             decoration: InputDecoration(
               hintText: _choosingArchetype ? 'Accept the suggestion, or name your own' : 'Share with Nate...',
               hintStyle: TextStyle(color: _ts.withOpacity(0.5)),

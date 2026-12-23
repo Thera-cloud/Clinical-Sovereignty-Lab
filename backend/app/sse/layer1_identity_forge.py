@@ -43,7 +43,7 @@ INTAKE_PROMPTS = [
      "you are to other people. Who you are in the story. "
      "What you look like. What you carry. What makes you you."),
     (9, "spiritual",
-     "Last one. Faith, spirit, God, the universe — where do "
+     "Faith, spirit, God, the universe — where do "
      "you stand with that? There's no wrong answer here."),
     (10, "hope",
      "What are you hoping for? If something could actually "
@@ -382,9 +382,14 @@ async def extract_intake_data(
 
 async def commit_archetype_choice(
     user_id: str, chosen: str, custom_text: str, conversation: list, db_pool,
+    custom_name: str = "",
 ) -> dict:
     """Write the archetype the AI dependent chose. The derived hint was only a suggestion."""
     visual = ""
+    stored = (chosen or "").strip() or "custom"
+    own = (custom_name or "").strip()
+    if stored == "custom" and own:
+        stored = own[:40]
     if db_pool:
         async with db_pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -393,7 +398,7 @@ async def commit_archetype_choice(
             )
             visual = ((row["character_visual"] if row else "") or "").strip()
             extra = (custom_text or "").strip()
-            if chosen == "custom" and extra and extra not in visual:
+            if (chosen == "custom" or own) and extra and extra not in visual:
                 visual = f"{visual} {extra}".strip()
             status = await conn.execute(
                 """
@@ -405,7 +410,7 @@ async def commit_archetype_choice(
                     conversation_history = $3::jsonb
                 WHERE user_id = $4
                 """,
-                chosen, visual, json.dumps(conversation), user_id,
+                stored, visual, json.dumps(conversation), user_id,
             )
             if status == "UPDATE 0":
                 await conn.execute(
@@ -415,9 +420,9 @@ async def commit_archetype_choice(
                          conversation_history, status, completed_at)
                     VALUES ($1, $2, $3, $4, $5::jsonb, 'complete', NOW())
                     """,
-                    str(uuid.uuid4()), user_id, visual, chosen, json.dumps(conversation),
+                    str(uuid.uuid4()), user_id, visual, stored, json.dumps(conversation),
                 )
-    data = {"archetype_hint": chosen, "character_visual": visual}
+    data = {"archetype_hint": stored, "character_visual": visual}
     if db_pool:
         url = await _generate_archetype_image(user_id, data, db_pool, ai_dependent=True)
         if url:

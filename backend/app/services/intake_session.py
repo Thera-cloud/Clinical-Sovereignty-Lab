@@ -113,14 +113,18 @@ async def process_intake_turn(
                 "suggested_archetype": pending,
             })
             return _suggestion_payload(11, pending, message, conversation_history, {})
-        intake_data = {"archetype_hint": choice["archetype"]}
+        display = (choice.get("custom_name") or choice["archetype"] or "").strip()
+        intake_data = {"archetype_hint": display or choice["archetype"]}
         closing = _CLOSING.replace("{name}", user_name)
+        if display:
+            closing = f"You chose {display}. {closing}"
         conversation_history.append({"role": "assistant", "content": closing})
         if db_pool:
             try:
                 intake_data = await commit_archetype_choice(
                     user_id, choice["archetype"], choice.get("custom_text") or "",
                     conversation_history, db_pool,
+                    custom_name=choice.get("custom_name") or "",
                 )
                 await _enroll_storyboard(user_id, intake_data, db_pool)
             except Exception as e:
@@ -139,7 +143,7 @@ async def process_intake_turn(
             "turn": 11,
             "nate_message": closing,
             "complete": True,
-            "archetype_hint": choice["archetype"],
+            "archetype_hint": (intake_data or {}).get("archetype_hint") or display or choice["archetype"],
             "intake_data": intake_data,
             "archetype_image_url": (intake_data or {}).get("archetype_image_url"),
             "conversation_history": conversation_history,

@@ -695,6 +695,18 @@ _ACCEPT = re.compile(
     re.IGNORECASE,
 )
 
+_OWN_ARCHETYPE = re.compile(
+    r"(?:"
+    r"name my own|my own(?: name)?|call (?:me|myself)|"
+    r"i(?:'ll| will) (?:be|go with)|i choose|i pick"
+    r")\s*[:\-]?\s*([A-Za-z][A-Za-z'\-]{1,40})",
+    re.IGNORECASE,
+)
+
+_NAME_ONLY = re.compile(
+    r"^[A-Za-z][A-Za-z'\-]{2,40}$",
+)
+
 _FEMALE_REQUEST = re.compile(
     r"\b(?:"
     r"as an? (?:woman|female|girl)|"
@@ -907,25 +919,70 @@ def named_archetypes(text: str) -> list:
     return [label for _, label in found]
 
 
+def custom_archetype_name(text: str) -> str:
+    """Display name when the client names an archetype outside the catalog."""
+    blob = (text or "").strip()
+    if not blob:
+        return ""
+    match = _OWN_ARCHETYPE.search(blob)
+    if match:
+        name = match.group(1).strip(" .,;:!?")
+        if name and name.lower() not in ARCHETYPE_LABELS:
+            return name[:40]
+    if (
+        _NAME_ONLY.match(blob)
+        and blob.lower() not in ARCHETYPE_LABELS
+        and not _ACCEPT.match(blob)
+    ):
+        return blob[:40]
+    return ""
+
+
 def resolve_archetype_choice(message: str, suggestion: str) -> Optional[dict]:
     """The client's decision. None means they have not chosen yet."""
     text = (message or "").strip()
     if not text or is_intake_question(text) or is_not_applicable_answer(text):
         return None
-    named = named_archetypes(text)
+    own = custom_archetype_name(text)
+    named = [label for label in named_archetypes(text) if label != "custom"]
+    # A catalog word used as contrast ("Explorer is close, but I'll name my own:
+    # Lamplighter") is not the choice. The named own-name wins.
+    if own and _OWN_ARCHETYPE.search(text):
+        return {
+            "archetype": "custom",
+            "custom_text": text,
+            "custom_name": own,
+        }
     if named:
         chosen = named[-1]
         return {
             "archetype": chosen,
-            "custom_text": text if chosen == "custom" else "",
+            "custom_text": "",
+            "custom_name": "",
+        }
+    if "custom" in named_archetypes(text):
+        return {
+            "archetype": "custom",
+            "custom_text": text,
+            "custom_name": own,
         }
     if _ACCEPT.match(text):
         hint = (suggestion or "explorer").strip().lower()
         if hint not in ARCHETYPE_LABELS:
             hint = "explorer"
-        return {"archetype": hint, "custom_text": ""}
+        return {"archetype": hint, "custom_text": "", "custom_name": ""}
+    if own and _NAME_ONLY.match(text):
+        return {
+            "archetype": "custom",
+            "custom_text": text,
+            "custom_name": own,
+        }
     if len(text) >= 12:
-        return {"archetype": "custom", "custom_text": text}
+        return {
+            "archetype": "custom",
+            "custom_text": text,
+            "custom_name": own,
+        }
     return None
 
 
