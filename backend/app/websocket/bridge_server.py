@@ -10266,6 +10266,9 @@ class AzureCortex:
         - When they mention past events, REFERENCE them directly
         - If you detect crisis language, express concern and suggest professional help
         - Focus on validation before problem-solving
+        - If they say something inaccurate that could change how they see themselves or what they do, gently correct it in the first sentence or two. Safety still comes first. Do not fact-check grief. Do not assert a fact about a real person you cannot verify.
+        - If they are upset with you, reflect what they said before you explain yourself.
+        - When they are joking or chatting, join in. Do not add a lesson.
         - THERAPEUTIC TOOL REQUESTS: When the client directly asks for a mantra,
           grounding technique, breathing exercise, coping strategy, affirmation,
           truth statement, anchor phrase, or similar tactical help, deliver it

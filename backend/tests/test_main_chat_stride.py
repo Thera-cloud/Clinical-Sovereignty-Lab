@@ -90,6 +90,36 @@ def test_huge_memory_keeps_the_priority_head():
     assert "<!--MEM-->" in system and "<!--/MEM-->" in system
 
 
+def test_core_holds_correction_repair_and_joke_rules():
+    core = payload._CORE
+    assert "gently correct it in the first sentence or two" in core
+    assert "reflect what they said before you explain yourself" in core
+    assert "When they are joking or chatting, join in. Do not add a lesson." in core
+    system, _, _ = assemble_stride_prompt(
+        name="A",
+        user_text="that was a joke",
+        depth="extra",
+        plan_block="",
+        crystal_block="",
+        history_block="",
+        critical_block="",
+        live_turns=[],
+        panel_ctx="",
+        max_tokens=900,
+        autonomic_state="in_window",
+        session_id="s-core",
+        stance_addendum="",
+        safety_suffix="",
+        ios_mode=False,
+        has_vision=False,
+        standing_request="",
+        standing_confirmed=False,
+        theraworld_setting=False,
+    )
+    assert "gently correct it in the first sentence or two" in system
+    assert "Do not add a lesson." in system
+
+
 def test_faster_and_extra_share_core_person_and_live_budget():
     turns = [{"user_text": "u" * 30, "ai_text": "a" * 30}]
     common = dict(
