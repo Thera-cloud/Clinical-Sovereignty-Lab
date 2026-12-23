@@ -59,6 +59,15 @@ def _public_api_base() -> str:
     return os.getenv("PUBLIC_API_BASE", "https://api.sovereignsanctuary.net").rstrip("/")
 
 
+def coach_portal_base() -> str:
+    return os.getenv("COACH_PORTAL_BASE", "https://coach.sovereignsanctuary.net").rstrip("/")
+
+
+def coach_portal_notice_url(token: str) -> str:
+    """Original Coach Command sign-in, with the notice token kept on the query."""
+    return f"{coach_portal_base()}/?ai_notice={quote(token or '', safe='')}"
+
+
 def quiet_seconds() -> int:
     raw = os.getenv("AI_SESSION_QUIET_SECONDS", str(QUIET_SECONDS_DEFAULT))
     try:
@@ -161,9 +170,10 @@ def verify_viewer_token(token: str) -> Optional[Tuple[str, str]]:
 
 
 def monitor_url(notice_id: str, audience: str) -> str:
-    path = "coach" if audience == "coach" else "household"
-    token = quote(make_monitor_token(notice_id, audience), safe="")
-    return f"{_public_api_base()}/api/ai-session-monitor/{path}?token={token}"
+    token = make_monitor_token(notice_id, audience)
+    if audience == "coach":
+        return coach_portal_notice_url(token)
+    return f"{_public_api_base()}/api/ai-session-monitor/household?token={quote(token, safe='')}"
 
 
 def build_monitor_email(event: str, tokens_left: int, link: str) -> Tuple[str, str]:
@@ -214,6 +224,24 @@ def access_is_lapsing(
     if expires_at is None:
         return False
     return expires_at <= now + timedelta(hours=warn_hours)
+
+
+def conversation_entries(turns: List[Dict[str, Any]], session_id: str = "") -> List[Dict[str, Any]]:
+    """Coach Command conversation-log rows. One row per stored turn."""
+    entries: List[Dict[str, Any]] = []
+    for turn in turns or []:
+        created = turn.get("created_at")
+        if isinstance(created, datetime):
+            stamp = created.astimezone(timezone.utc).isoformat()
+        else:
+            stamp = str(created or "")
+        entries.append({
+            "timestamp": stamp,
+            "session_id": session_id or str(turn.get("session_id") or ""),
+            "user": (turn.get("user_text") or turn.get("user") or "").strip(),
+            "ai": (turn.get("ai_text") or turn.get("ai") or "").strip(),
+        })
+    return entries
 
 
 def summarize_turns(turns: List[Dict[str, Any]], *, whose: str) -> Tuple[str, List[str]]:
@@ -585,6 +613,25 @@ class PostgresAiSessionStore:
         except Exception as exc:
             logger.warning("ai_session_monitor: history read failed: %s", exc)
             return []
+
+    async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        if not session_id or not self.db_pool:
+            return None
+        try:
+            async with self.db_pool.acquire() as conn:
+                _rls()
+                row = await conn.fetchrow(
+                    """SELECT id, dependent_username, hoh_username, started_at, last_activity_at,
+                              history_at_start, history_high_water, tokens_left_at_start, ended_at
+                       FROM ai_chat_sessions
+                       WHERE id = $1
+                       LIMIT 1""",
+                    session_id,
+                )
+            return dict(row) if row else None
+        except Exception as exc:
+            logger.warning("ai_session_monitor: session read failed: %s", exc)
+            return None
 
     async def open_session(self, username: str) -> Optional[Dict[str, Any]]:
         try:
@@ -968,7 +1015,7 @@ class AiSessionMonitor:
         stored = await self.store.password_hash(username)
         if not verify_stored_password(password or "", stored):
             return None
-        return self._page(notice)
+        return await self._page_with_conversations(notice)
 
     async def page_for_viewer(self, token: str, audience: str, username: str) -> Optional[Dict[str, Any]]:
         notice = await self._notice_for_token(token, audience)
@@ -976,7 +1023,13 @@ class AiSessionMonitor:
             return None
         if not self._viewer_matches((username or "").strip(), audience, notice):
             return None
-        return self._page(notice)
+        return await self._page_with_conversations(notice)
+
+    async def page_for_signed_in_coach(self, token: str, username: str) -> Optional[Dict[str, Any]]:
+        """Coach Command session already signed in. Notice token still required."""
+        if (username or "").strip() != COACH_USERNAME:
+            return None
+        return await self.page_for_viewer(token, "coach", COACH_USERNAME)
 
     async def token_is_valid(self, token: str, audience: str) -> bool:
         return await self._notice_for_token(token, audience) is not None
@@ -1004,4 +1057,33 @@ class AiSessionMonitor:
             "tokens_left": int(notice.get("tokens_left") or 0),
             "summary": notice.get("summary") or "",
             "key_points": _points(notice.get("key_points")),
+            "dependent_username": notice.get("dependent_username") or "",
+            "conversations": [],
         }
+
+    async def _page_with_conversations(self, notice: Dict[str, Any]) -> Dict[str, Any]:
+        page = self._page(notice)
+        page["conversations"] = await self._conversations_for_notice(notice)
+        return page
+
+    async def _conversations_for_notice(self, notice: Dict[str, Any]) -> List[Dict[str, Any]]:
+        session_id = str(notice.get("session_id") or "")
+        notice_type = notice.get("notice_type") or ""
+        dependent = str(notice.get("dependent_username") or "")
+        if not session_id or not dependent or notice_type == "tokens_and_time_lapsing":
+            return []
+        session = None
+        getter = getattr(self.store, "get_session", None)
+        if getter:
+            session = await getter(session_id)
+        if not session:
+            return []
+        dep = await self.store.find_dependent(dependent)
+        keys = _id_keys(dep or {"username": dependent, "hardware_id": ""})
+        start_id = int(session.get("history_at_start") or 0)
+        high_id = int(session.get("history_high_water") or 0)
+        if notice_type == "session_started":
+            turns = await self.store.turns_up_to(keys, start_id, limit=8) if start_id else []
+        else:
+            turns = await self.store.turns_between(keys, start_id, high_id)
+        return conversation_entries(turns, session_id)

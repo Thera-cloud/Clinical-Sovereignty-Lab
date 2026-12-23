@@ -32,6 +32,7 @@ import 'widgets/conversation_log_view.dart';
 import 'services/ai_dependent_portal.dart';
 import 'services/nevedal_flutter.dart';
 import 'services/ai_session_end.dart';
+import 'services/ai_session_notice.dart';
 import 'services/large_video_upload.dart';
 import 'main.dart'
     show
@@ -7257,6 +7258,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
 
   // Auth state for WebView
   String? _authToken;
+  bool _aiNoticeOpened = false;
 
   // Dojo WebView (hybrid approach - loads web page for easy updates)
   WebViewController? _dojoWebViewController;
@@ -10971,6 +10973,80 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
     }));
   }
 
+  Future<void> _openAiNoticeIfPresent() async {
+    if (_aiNoticeOpened || !mounted) return;
+    final noticeToken = readAiNoticeToken();
+    if (noticeToken.isEmpty) return;
+    final auth = _authToken ?? widget.currentUserProfile['token']?.toString() ?? '';
+    if (auth.isEmpty) return;
+    _aiNoticeOpened = true;
+    Map<String, dynamic>? page;
+    try {
+      page = await fetchCoachAiNotice(
+        apiBase: _apiBaseUrl,
+        authToken: auth,
+        noticeToken: noticeToken,
+      );
+    } catch (_) {
+      page = null;
+    }
+    if (!mounted) return;
+    final conversations = page == null
+        ? const <dynamic>[]
+        : List<dynamic>.from(page['conversations'] ?? const []);
+    final dependent = (page?['dependent_username'] ?? 'Client').toString();
+    final first = dependent.trim().isEmpty
+        ? 'Client'
+        : dependent.trim().split(RegExp(r'\s+')).first;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: const Color(0xFF111111),
+          title: Text(
+            (page?['event'] ?? 'Notice').toString(),
+            style: const TextStyle(color: Color(0xFFC9A962)),
+          ),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (page == null)
+                    const Text(
+                      'This notice could not be opened.',
+                      style: TextStyle(color: Colors.white70),
+                    )
+                  else ...[
+                    Text(
+                      'Tokens left: ${page['tokens_left'] ?? 0}',
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                    const SizedBox(height: 12),
+                    ConversationLogView(
+                      entries: ConversationLogView.parseEntries(conversations),
+                      clientFirstName: first,
+                      emptyText: (page['summary'] ?? 'No conversation history available.')
+                          .toString(),
+                      collapseChars: 200,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close', style: TextStyle(color: Color(0xFFC9A962))),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> _openCoachPaymentWall() async {
     if (mounted) setState(() => _coachPaymentWall = true);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
@@ -11043,6 +11119,7 @@ class _CoachDashboardScreenV2State extends State<CoachDashboardScreenV2>
         }
         _pushDojoIframeAuthIfNeeded();
         _fetchDashboard();
+        _openAiNoticeIfPresent();
       } else if (data['type'] == 'coach_payment_required') {
         if (mounted) setState(() => _coachPaymentWall = true);
         _openCoachPaymentWall();
