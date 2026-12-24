@@ -7085,7 +7085,9 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
         setState(() {
           _isConnected = true;
           _reconnectAttempts = 0;
-          _statusMessage = "Awaiting handshake...\n$_serverUrl";
+          if (!_statusMessage.startsWith("Little Nate connected")) {
+            _statusMessage = "Awaiting handshake...\n$_serverUrl";
+          }
         });
       }
 
@@ -7327,7 +7329,12 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
 
   void _handlePacket(dynamic message) {
     // If we receive ANYTHING, we are definitely connected
-    if (!_isConnected) setState(() => _isConnected = true);
+    if (mounted && (!_isConnected || _statusMessage.contains("Awaiting handshake"))) {
+      setState(() {
+        _isConnected = true;
+        _statusMessage = "Little Nate connected";
+      });
+    }
 
     try {
       final data = jsonDecode(message);

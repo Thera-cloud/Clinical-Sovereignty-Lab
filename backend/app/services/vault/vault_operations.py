@@ -504,6 +504,7 @@ class VaultOperations:
         folder_id: Optional[str] = None,
         content_type: Optional[str] = None,
         max_results: int = 20,
+        offset: int = 0,
     ) -> list:
         """Full-text search using PostgreSQL tsvector/tsquery."""
         q = (query or "").strip()
@@ -511,6 +512,7 @@ class VaultOperations:
             return []
         if len(q) > 256:
             q = q[:256]
+        offset = max(0, int(offset or 0))
 
         async with self.db.acquire() as conn:
             conditions = ["member_id = $1", "search_vector @@ plainto_tsquery('english', $2)"]
@@ -524,12 +526,14 @@ class VaultOperations:
                 params.append(content_type)
             params.append(max_results)
             limit_idx = len(params)
+            params.append(offset)
+            offset_idx = len(params)
 
             sql = f"""
                 SELECT * FROM vault_items
                 WHERE {" AND ".join(conditions)}
                 ORDER BY ts_rank(search_vector, plainto_tsquery('english', $2)) DESC
-                LIMIT ${limit_idx}
+                LIMIT ${limit_idx} OFFSET ${offset_idx}
             """
             rows = await conn.fetch(sql, *params)
         return [_row_to_item(r) for r in rows]

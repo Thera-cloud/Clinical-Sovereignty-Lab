@@ -57,20 +57,22 @@ class TheraPanelImage extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: borderRadius,
-              child: Image.network(
-                url,
-                fit: BoxFit.cover,
-                height: height,
-                width: double.infinity,
-                // Web byte-fetch fails closed on these stills. The image tag
-                // still paints them, so use that when the byte fetch fails.
-                webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-                errorBuilder: (_, __, ___) => Container(
+              child: IgnorePointer(
+                child: Image.network(
+                  url,
+                  fit: BoxFit.cover,
                   height: height,
-                  color: Colors.black,
-                  alignment: Alignment.center,
-                  child: const Icon(Icons.broken_image_outlined,
-                      color: Color(0xFF8B7355), size: 40),
+                  width: double.infinity,
+                  // Web byte-fetch fails closed on these stills. The image tag
+                  // still paints them, so use that when the byte fetch fails.
+                  webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                  errorBuilder: (_, __, ___) => Container(
+                    height: height,
+                    color: Colors.black,
+                    alignment: Alignment.center,
+                    child: const Icon(Icons.broken_image_outlined,
+                        color: Color(0xFF8B7355), size: 40),
+                  ),
                 ),
               ),
             ),

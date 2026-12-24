@@ -49,7 +49,7 @@ class VaultPreviewWindow extends StatelessWidget {
     final ct = (item['content_type'] ?? 'document').toString();
     final starred = item['starred'] ?? false;
     final preview = item['extracted_text_preview'] ?? item['summary'] ?? '';
-    final isImage = ct.contains('image') || ct.contains('upload_image');
+    final isImage = ct.contains('image') || ct.contains('upload_image') || ct.contains('sse_');
     final isReport = ct.contains('report');
 
     return Container(
@@ -211,8 +211,17 @@ class VaultPreviewWindow extends StatelessWidget {
     );
   }
 
+  String? _previewImageUrl() {
+    for (final key in ['thumbnail_url', 'blob_url', 'thumbnail_path', 'blob_path']) {
+      final v = item[key]?.toString() ?? '';
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+    }
+    return null;
+  }
+
   Widget _buildContentArea(bool isImage, String preview) {
     if (isImage) {
+      final url = _previewImageUrl();
       return Center(
         child: Container(
           constraints: const BoxConstraints(maxHeight: 200, maxWidth: 300),
@@ -221,11 +230,23 @@ class VaultPreviewWindow extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: _PreviewDesign.border),
           ),
-          child: const Icon(
-            Icons.image,
-            color: _PreviewDesign.gold,
-            size: 64,
-          ),
+          clipBehavior: Clip.antiAlias,
+          child: url == null
+              ? const Icon(
+                  Icons.image,
+                  color: _PreviewDesign.gold,
+                  size: 64,
+                )
+              : Image.network(
+                  url,
+                  fit: BoxFit.contain,
+                  webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.broken_image_outlined,
+                    color: _PreviewDesign.gold,
+                    size: 64,
+                  ),
+                ),
         ),
       );
     }

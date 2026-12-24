@@ -103,10 +103,31 @@ def test_codex_legend_resolves_delivery_daily_panels():
 def test_journey_panels_tag_source_and_today():
     src = _src("routers", "admin.py")
     i = src.index('@sse_client_router.get("/journey/panels")')
-    body = src[i:i + 4000]
+    body = src[i:i + 5500]
     assert 'panel["source_type"] = "journey" if' in body
     assert 'panel["is_today"] = bool(' in body
     assert "_today_utc" in body
+    assert "limit: int = Query(50, ge=1, le=50)" in body
+    assert "offset: int = Query(0, ge=0, le=2000)" in body
+    assert '"has_more": has_more' in body
+    assert "merged_all[offset:offset + limit]" in body
+
+
+def test_panel_viewed_scoped_to_caller_ids():
+    src = _src("routers", "admin.py")
+    i = src.index('@sse_client_router.post("/panel/{panel_id}/viewed")')
+    body = src[i:i + 800]
+    assert "user_id = ANY($2)" in body
+    assert "WHERE panel_id=$1" not in body.replace("panel_id::text=$1", "")
+
+
+def test_vault_search_and_list_sign_and_page():
+    api = _src("routers", "vault_api.py")
+    ops = _src("services", "vault", "vault_operations.py")
+    assert "offset: int = Query(0, ge=0, le=5000)" in api
+    assert "_attach_signed_urls" in api
+    assert "refresh_stored_url" in api
+    assert "LIMIT ${limit_idx} OFFSET ${offset_idx}" in ops
 
 
 def test_chapters_endpoint_lists_active_storyboards_only():

@@ -48,6 +48,7 @@ import 'main.dart'
 import 'debug_logger.dart';
 import 'avatar.dart' hide AnimatedBuilder;
 import 'screens/settings_screen.dart';
+import 'screens/vault_browser_screen.dart';
 import 'screens/billing_screens.dart';
 import 'screens/payment_confirmation_screen.dart';
 import 'services/export_service.dart';
@@ -6469,6 +6470,17 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                                     .toString(),
                           );
                         }),
+                      _recapBtn('Older panels', () {
+                        _dismissRecap();
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => VaultBrowserScreen(
+                              profile: widget.currentUserProfile ?? {},
+                            ),
+                          ),
+                        );
+                      }),
                       if (_recapData!["last_panel_id"] != null)
                         _recapBtn('Legend', () {
                           _showTheraWorldLegend(

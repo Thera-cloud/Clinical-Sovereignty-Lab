@@ -17,7 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 import 'dart:typed_data';
 import '../io_file_stub.dart' if (dart.library.io) 'dart:io' show File;
-import '../main.dart' show LobbyScreen, HardwareIdentity, ClientScheduleScreen, isNativeIOS;
+import '../main.dart' show LobbyScreen, HardwareIdentity, ClientScheduleScreen, isNativeIOS, ClientWsHub;
 import 'billing_screens.dart';
 import '../config/app_config.dart';
 import '../services/payment_service.dart';
@@ -319,6 +319,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
   // Quests & Missions
   List<Map<String, dynamic>> _quests = [];
   List<Map<String, dynamic>> _missions = [];
+  final ScrollController _settingsScroll = ScrollController();
 
   @override
   void initState() {
@@ -340,37 +341,117 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
     _voiceModeDefault = _profile['voice_mode_default'] ??
         (_profile['notification_prefs'] is Map ? _profile['notification_prefs']['voice_mode_default'] : null) ?? false;
     _preferredContact = _profile['preferred_contact'] ?? 'email';
-    if (AppConfig.ENABLE_SOVEREIGN_VAULT && _hasVaultAccess) _loadVaultStats();
-    if (_isSovereignCircle) _fetchFamilyMembers();
-    _loadBiometricState();
-    _fetchCoachInfo();
-    _fetchArchetypeStatus();
-    _fetchQuestsAndMissions();
-    _refreshProfileFromServer();
-    if (!_isCoachOnly) _fetchVoiceBalance();
-    if (!_isCoachOnly) _fetchAiDependentPortal();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _maybePromptProactivePresence();
-      promptIfDeviceTimezoneDiffersFromAccount(
-        context: context,
-        profile: _profile,
-        timezoneCtrl: _timezoneCtrl,
-        onPatched: (tz) {
-          if (!mounted) return;
-          setState(() {
-            _profile['timezone'] = tz;
-            _profile['timezone_source'] = 'user_explicit';
-            _timezoneCtrl.text = tz;
-          });
-        },
-      );
+    unawaited(_bootstrapSettings());
+  }
+
+  Future<void> _bootstrapSettings() async {
+    final jobs = <Future<void>>[
+      _loadBiometricState(),
+      _fetchCoachInfo(),
+      _fetchArchetypeStatus(),
+      _fetchQuestsAndMissions(),
+      _refreshProfileFromServer(),
+    ];
+    if (AppConfig.ENABLE_SOVEREIGN_VAULT && _hasVaultAccess) jobs.add(_loadVaultStats());
+    if (_isSovereignCircle) jobs.add(_fetchFamilyMembers());
+    if (!_isCoachOnly) {
+      jobs.add(_fetchVoiceBalance());
+      jobs.add(_fetchAiDependentPortal());
+    }
+    try {
+      await Future.wait(jobs);
+    } catch (_) {}
+    if (!mounted) return;
+    await _maybePromptProactivePresence();
+    if (!mounted) return;
+    await promptIfDeviceTimezoneDiffersFromAccount(
+      context: context,
+      profile: _profile,
+      timezoneCtrl: _timezoneCtrl,
+      onPatched: (tz) {
+        if (!mounted) return;
+        setState(() {
+          _profile['timezone'] = tz;
+          _profile['timezone_source'] = 'user_explicit';
+          _timezoneCtrl.text = tz;
+        });
+      },
+    );
+  }
+
+  void _applyFreshProfile(Map<String, dynamic> result) {
+    if (!mounted) return;
+    final fresh = Map<String, dynamic>.from(_profile);
+    const profileKeys = [
+      'subscription_plan', 'tier', 'subscription_status',
+      'family_id', 'family_role', 'name', 'email', 'phone',
+      'timezone', 'timezone_source',
+    ];
+    final nested = result['profile'];
+    if (nested is Map) {
+      for (final key in profileKeys) {
+        if (nested.containsKey(key) && nested[key] != null) {
+          fresh[key] = nested[key];
+        }
+      }
+    }
+    for (final key in profileKeys) {
+      if (result.containsKey(key) && result[key] != null) {
+        fresh[key] = result[key];
+      }
+    }
+    final wasSovereign = _isSovereignCircle;
+    setState(() {
+      _profile = fresh;
+      if (fresh['timezone'] != null) {
+        _timezoneCtrl.text = fresh['timezone'].toString();
+      }
     });
+    if (!wasSovereign && _isSovereignCircle) {
+      _fetchFamilyMembers();
+    }
   }
 
   Future<void> _refreshProfileFromServer() async {
     final token = _profile['token']?.toString() ?? '';
     final hwId = _profile['hardware_id']?.toString() ?? '';
     if (token.isEmpty || hwId.isEmpty) return;
+
+    final existing = widget.socket;
+    final hubLive = ClientWsHub.channel != null &&
+        (existing == null || identical(existing, ClientWsHub.channel));
+    if (existing != null && hubLive) {
+      StreamSubscription? sub;
+      try {
+        final completer = Completer<Map<String, dynamic>?>();
+        sub = ClientWsHub.inbound.listen((raw) {
+          if (completer.isCompleted) return;
+          try {
+            final decoded = raw is String ? jsonDecode(raw) : raw;
+            if (decoded is! Map) return;
+            final data = Map<String, dynamic>.from(decoded);
+            final type = (data['type'] ?? '').toString();
+            if (type == 'profile_loaded') {
+              completer.complete(data);
+            }
+          } catch (_) {}
+        }, onError: (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        });
+        existing.sink.add(jsonEncode({'type': 'get_profile'}));
+        final result = await completer.future.timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => null,
+        );
+        if (result != null) {
+          _applyFreshProfile(result);
+          return;
+        }
+      } catch (_) {
+      } finally {
+        try { sub?.cancel(); } catch (_) {}
+      }
+    }
 
     WebSocketChannel? sock;
     StreamSubscription? sub;
@@ -389,8 +470,12 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
               'token': token,
               'hardware_id': hwId,
             }));
-          } else if (type == 'auth_success' || type == 'login_success') {
-            completer.complete(data);
+          } else if (type == 'profile_loaded' || type == 'auth_success' || type == 'login_success') {
+            if (type == 'profile_loaded' || data['profile'] != null) {
+              completer.complete(data);
+            } else {
+              sock?.sink.add(jsonEncode({'type': 'get_profile'}));
+            }
           } else if (type == 'auth_failed') {
             completer.complete(null);
           }
@@ -406,37 +491,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
         onTimeout: () => null,
       );
 
-      if (result != null && mounted) {
-        final fresh = Map<String, dynamic>.from(_profile);
-        const profileKeys = [
-          'subscription_plan', 'tier', 'subscription_status',
-          'family_id', 'family_role', 'name', 'email', 'phone',
-          'timezone', 'timezone_source',
-        ];
-        final nested = result['profile'];
-        if (nested is Map) {
-          for (final key in profileKeys) {
-            if (nested.containsKey(key) && nested[key] != null) {
-              fresh[key] = nested[key];
-            }
-          }
-        }
-        for (final key in profileKeys) {
-          if (result.containsKey(key) && result[key] != null) {
-            fresh[key] = result[key];
-          }
-        }
-        final wasSovereign = _isSovereignCircle;
-        setState(() {
-          _profile = fresh;
-          if (fresh['timezone'] != null) {
-            _timezoneCtrl.text = fresh['timezone'].toString();
-          }
-        });
-        if (!wasSovereign && _isSovereignCircle) {
-          _fetchFamilyMembers();
-        }
-      }
+      if (result != null) _applyFreshProfile(result);
     } catch (_) {
     } finally {
       try { sub?.cancel(); } catch (_) {}
@@ -610,6 +665,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
     _phoneCtrl.dispose();
     _emergencyCtrl.dispose();
     _timezoneCtrl.dispose();
+    _settingsScroll.dispose();
     super.dispose();
   }
 
@@ -3131,6 +3187,7 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
         iconTheme: const IconThemeData(color: _Design.gold),
       ),
       body: ListView(
+        controller: _settingsScroll,
         padding: const EdgeInsets.all(16),
         children: [
           // --- Profile Header ---
@@ -3601,24 +3658,26 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                   children: [
                     const Text('Prepaid balance', style: TextStyle(color: _Design.textSecondary, fontSize: 11)),
                     const SizedBox(height: 4),
-                    if (_voiceBalanceLoading)
-                      const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: _Design.cyan),
-                      )
-                    else
-                      Text(
-                        _voiceBalanceMinutes == null
-                            ? '—'
-                            : '$_voiceBalanceMinutes min',
-                        style: const TextStyle(
-                          color: _Design.cyan,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: 'Courier',
-                        ),
-                      ),
+                    SizedBox(
+                      height: 24,
+                      child: _voiceBalanceLoading
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: _Design.cyan),
+                            )
+                          : Text(
+                              _voiceBalanceMinutes == null
+                                  ? '—'
+                                  : '$_voiceBalanceMinutes min',
+                              style: const TextStyle(
+                                color: _Design.cyan,
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'Courier',
+                              ),
+                            ),
+                    ),
                   ],
                 ),
                 const Icon(Icons.graphic_eq, color: _Design.cyan, size: 28),
@@ -3726,13 +3785,17 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
                 onPressed: _onBuyTokens,
               ),
             ),
-            if (_aiPortal?['role'] == 'ai_dependent' && (_aiPortal?['login_recap'] ?? '').toString().isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                _aiPortal!['login_recap'].toString(),
-                style: const TextStyle(color: _Design.textSecondary, fontSize: 12, height: 1.4),
-              ),
-            ],
+            SizedBox(
+              height: 36,
+              child: (_aiPortal?['role'] == 'ai_dependent' && (_aiPortal?['login_recap'] ?? '').toString().isNotEmpty)
+                  ? Text(
+                      _aiPortal!['login_recap'].toString(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _Design.textSecondary, fontSize: 12, height: 1.4),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ]),
           if (_aiPortal?['role'] == 'head_of_household') ...[
             const SizedBox(height: 12),
@@ -3745,38 +3808,46 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
           if (AppConfig.ENABLE_SOVEREIGN_VAULT && _hasVaultAccess) ...[
             _sectionHeader('SOVEREIGN VAULT', Icons.folder),
             _settingsCard([
-              if (_vaultUsageBytes != null && _vaultLimitBytes != null) ...[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '${_formatBytes(_vaultUsageBytes!)} of ${_formatBytes(_vaultLimitBytes!)}',
-                      style: const TextStyle(
-                        color: _Design.textSecondary,
-                        fontSize: 12,
-                        fontFamily: 'Courier',
-                      ),
-                    ),
-                    Text(
-                      '${((_vaultUsageBytes! / _vaultLimitBytes!).clamp(0.0, 1.0) * 100).toInt()}%',
-                      style: const TextStyle(color: _Design.gold, fontSize: 12, fontFamily: 'Courier'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: (_vaultUsageBytes! / _vaultLimitBytes!).clamp(0.0, 1.0),
-                    minHeight: 6,
-                    backgroundColor: _Design.bgElevated,
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      (_vaultUsageBytes! / _vaultLimitBytes!) > 0.9 ? _Design.red : _Design.gold,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
+              SizedBox(
+                height: 42,
+                child: (_vaultUsageBytes != null && _vaultLimitBytes != null)
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '${_formatBytes(_vaultUsageBytes!)} of ${_formatBytes(_vaultLimitBytes!)}',
+                                style: const TextStyle(
+                                  color: _Design.textSecondary,
+                                  fontSize: 12,
+                                  fontFamily: 'Courier',
+                                ),
+                              ),
+                              Text(
+                                '${((_vaultUsageBytes! / _vaultLimitBytes!).clamp(0.0, 1.0) * 100).toInt()}%',
+                                style: const TextStyle(color: _Design.gold, fontSize: 12, fontFamily: 'Courier'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: (_vaultUsageBytes! / _vaultLimitBytes!).clamp(0.0, 1.0),
+                              minHeight: 6,
+                              backgroundColor: _Design.bgElevated,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                (_vaultUsageBytes! / _vaultLimitBytes!) > 0.9 ? _Design.red : _Design.gold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              const SizedBox(height: 12),
               _actionRow(Icons.folder_open, 'Browse Vault', 'View and manage your stored items', () {
                 Navigator.push<String>(context, MaterialPageRoute(
                   builder: (_) => VaultBrowserScreen(profile: _profile),
@@ -4032,14 +4103,16 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
 
           // --- Your Archetype ---
           _sectionHeader('YOUR ARCHETYPE', Icons.auto_awesome),
-          if (_archetypeName != null && _archetypeName!.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(bottom: 8), child: Row(children: [
-              if (_archetypeImageUrl != null) CircleAvatar(radius: 16, backgroundImage: NetworkImage(_archetypeImageUrl!), backgroundColor: const Color(0xFF1A1A1A)),
-              if (_archetypeImageUrl != null) const SizedBox(width: 10),
-              Text('Your archetype: $_archetypeName', style: const TextStyle(color: Color(0xFFE8D5A3), fontSize: 14)),
-            ]))
-          else
-            const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('No archetype yet — begin your journey', style: TextStyle(color: Colors.white38, fontSize: 13))),
+          SizedBox(
+            height: 36,
+            child: (_archetypeName != null && _archetypeName!.isNotEmpty)
+                ? Padding(padding: const EdgeInsets.only(bottom: 8), child: Row(children: [
+                    if (_archetypeImageUrl != null) CircleAvatar(radius: 16, backgroundImage: NetworkImage(_archetypeImageUrl!), backgroundColor: const Color(0xFF1A1A1A)),
+                    if (_archetypeImageUrl != null) const SizedBox(width: 10),
+                    Text('Your archetype: $_archetypeName', style: const TextStyle(color: Color(0xFFE8D5A3), fontSize: 14)),
+                  ]))
+                : const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('No archetype yet — begin your journey', style: TextStyle(color: Colors.white38, fontSize: 13))),
+          ),
           _settingsCard([
             _actionRow(Icons.auto_awesome, 'Change Archetype', 'Redo your identity intake conversation', () async {
               final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
@@ -4968,6 +5041,7 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
   StreamSubscription? _wsSubscription;
   final Set<String> _consultationUsedToday = {};
   bool _consultationStarting = false;
+  final ScrollController _coachSettingsScroll = ScrollController();
 
   bool get _isMasterCoachApproved =>
       _profile['master_coach_approved'] == true ||
@@ -5013,19 +5087,22 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
     // subscription and is silently dropped, leaving every field blank.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _requestProfileRefresh();
-      promptIfDeviceTimezoneDiffersFromAccount(
-        context: context,
-        profile: _profile,
-        timezoneCtrl: _timezoneCtrl,
-        onPatched: (tz) {
-          if (!mounted) return;
-          setState(() {
-            _profile['timezone'] = tz;
-            _profile['timezone_source'] = 'user_explicit';
-            _timezoneCtrl.text = tz;
-          });
-        },
-      );
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 600), () async {
+        if (!mounted) return;
+        await promptIfDeviceTimezoneDiffersFromAccount(
+          context: context,
+          profile: _profile,
+          timezoneCtrl: _timezoneCtrl,
+          onPatched: (tz) {
+            if (!mounted) return;
+            setState(() {
+              _profile['timezone'] = tz;
+              _profile['timezone_source'] = 'user_explicit';
+              _timezoneCtrl.text = tz;
+            });
+          },
+        );
+      }));
     });
   }
 
@@ -5219,6 +5296,7 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
     _zoomLinkCtrl.dispose();
     _feeCtrl.dispose();
     _wsSubscription?.cancel();
+    _coachSettingsScroll.dispose();
     super.dispose();
   }
 
@@ -6168,6 +6246,7 @@ class _CoachSettingsScreenState extends State<CoachSettingsScreen> {
         iconTheme: const IconThemeData(color: _Design.gold),
       ),
       body: ListView(
+        controller: _coachSettingsScroll,
         padding: const EdgeInsets.all(16),
         children: [
           // --- Profile Header ---

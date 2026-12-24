@@ -120,6 +120,31 @@ def create_vault_router(db_pool) -> APIRouter:
     file_processor = FileProcessor()
     blob_manager = VaultBlobManager()
 
+    def _sign_path(path: str | None) -> str | None:
+        raw = (path or "").strip()
+        if not raw:
+            return None
+        if raw.startswith("http://") or raw.startswith("https://"):
+            try:
+                from app.sse.infrastructure.r2_storage import refresh_stored_url
+                return refresh_stored_url(raw) or raw
+            except Exception:
+                return raw
+        try:
+            signed = blob_manager.get_signed_url(raw)
+        except ValueError:
+            return None
+        return signed or None
+
+    def _attach_signed_urls(item: dict) -> dict:
+        blob_url = _sign_path(item.get("blob_path"))
+        thumb_url = _sign_path(item.get("thumbnail_path")) or blob_url
+        if blob_url:
+            item["blob_url"] = blob_url
+        if thumb_url:
+            item["thumbnail_url"] = thumb_url
+        return item
+
     async def get_member_id_and_tier(
         authenticated_user_id: str = Depends(get_current_user_id),
     ) -> tuple[str, str]:
@@ -350,9 +375,13 @@ def create_vault_router(db_pool) -> APIRouter:
     ):
         """List items in folder (paginated)."""
         member_id, _ = auth
-        return await vault_ops.get_folder_items(
+        payload = await vault_ops.get_folder_items(
             member_id, folder_id, page=page, per_page=per_page, sort=sort
         )
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if isinstance(items, list):
+            payload["items"] = [_attach_signed_urls(dict(it)) for it in items]
+        return payload
 
     # -------------------------------------------------------------------------
     # VAULT ITEMS
@@ -375,7 +404,8 @@ def create_vault_router(db_pool) -> APIRouter:
                 signed_url = blob_manager.get_signed_url(blob_path)
             except ValueError:
                 signed_url = None  # Invalid path (e.g. path traversal attempt)
-        return {**item, "blob_url": signed_url}
+        signed_item = _attach_signed_urls({**item, "blob_url": signed_url})
+        return signed_item
 
     @router.post("/vault/items/{item_id}/move")
     async def move_item(
@@ -445,13 +475,15 @@ def create_vault_router(db_pool) -> APIRouter:
         type: Optional[str] = Query(None, alias="type"),
         folder: Optional[str] = Query(None, alias="folder"),
         max_results: int = Query(20, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=5000),
         auth: tuple = Depends(get_member_id_and_tier),
     ):
         """Full-text search."""
         member_id, _ = auth
-        return await vault_ops.search_vault(
-            member_id, q, folder_id=folder, content_type=type, max_results=max_results
+        rows = await vault_ops.search_vault(
+            member_id, q, folder_id=folder, content_type=type, max_results=max_results, offset=offset
         )
+        return [_attach_signed_urls(dict(it)) for it in rows]
 
     @router.get("/vault/stats")
     async def get_vault_stats(

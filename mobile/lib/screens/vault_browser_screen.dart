@@ -97,8 +97,24 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
   final _searchController = TextEditingController();
   bool _loading = true;
   String? _error;
+  int _sseOffset = 0;
+  bool _sseHasMore = false;
+  int _folderPage = 1;
+  int _folderPages = 1;
+  bool _loadingMore = false;
+  Map<String, dynamic> _sseArchetype = {};
+  int _searchOffset = 0;
+  bool _searchHasMore = false;
 
   Map<String, dynamic>? _stats;
+
+  static const int _pageSize = 50;
+
+  bool get _canLoadMore {
+    if (_searchQuery.trim().isNotEmpty) return _searchHasMore;
+    if (_isSovereignJourneySelected) return _sseHasMore;
+    return _folderPage < _folderPages;
+  }
 
   @override
   void initState() {
@@ -165,21 +181,37 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
     return _folders.any((f) => f['id']?.toString() == _selectedFolderId && f['name'] == 'Sovereign Journey');
   }
 
-  Future<void> _loadItems() async {
+  String? _httpThumb(Map<String, dynamic> item) {
+    for (final key in ['thumbnail_url', 'thumbnail_path', 'blob_url', 'blob_path', 'r2_url']) {
+      final v = item[key]?.toString() ?? '';
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> _normalizeVaultItem(Map<String, dynamic> raw) {
+    final m = Map<String, dynamic>.from(raw);
+    final thumb = _httpThumb(m);
+    if (thumb != null) m['thumbnail_url'] = thumb;
+    return m;
+  }
+
+  Future<void> _loadItems({bool append = false}) async {
     final folderId = _selectedFolderId ?? _folders.firstOrNull?['id']?.toString();
     if (folderId == null) {
       setState(() => _items = []);
       return;
     }
     if (_isSovereignJourneySelected) {
-      await _loadSSEPanels();
+      await _loadSSEPanels(append: append);
       return;
     }
+    final page = append ? _folderPage + 1 : 1;
     final uri = Uri.parse('$_baseUrl/api/v1/vault/folders/$folderId/items').replace(
       queryParameters: {
         'user_id': _userId,
-        'page': '1',
-        'per_page': '50',
+        'page': '$page',
+        'per_page': '$_pageSize',
         'sort': 'date_desc',
       },
     );
@@ -193,9 +225,35 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
       if (_starredOnly) {
         items = items.where((e) => e['starred'] == true).toList();
       }
-      setState(() => _items = items.map((e) => Map<String, dynamic>.from(e as Map)).toList());
+      final mapped = items.map((e) => _normalizeVaultItem(Map<String, dynamic>.from(e as Map))).toList();
+      final pages = data is Map ? (data['pages'] as num?)?.toInt() ?? 1 : 1;
+      setState(() {
+        _folderPage = page;
+        _folderPages = pages < 1 ? 1 : pages;
+        if (append) {
+          final seen = _items.map((e) => e['id']?.toString()).toSet();
+          _items = [..._items, ...mapped.where((e) => !seen.contains(e['id']?.toString()))];
+        } else {
+          _items = mapped;
+        }
+      });
     } else {
       throw Exception('Failed to load items: ${resp.statusCode}');
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_canLoadMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      if (_searchQuery.trim().isNotEmpty) {
+        await _searchItems(append: true);
+      } else {
+        await _loadItems(append: true);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -206,79 +264,114 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
     }
   }
 
-  Future<void> _loadSSEPanels() async {
+  Map<String, dynamic> _mapSsePanel(Map<String, dynamic> m, Map archetype) {
+    final panelTone = (m['panel_tone'] ?? '').toString();
+    final panelType = (m['panel_type'] ?? 'panel').toString();
+    final realType =
+        panelTone.isNotEmpty && _kKnownSseDeliveryTypes.contains(panelTone) ? panelTone : panelType;
+    final region = (m['region'] ?? '').toString();
+    final regionPrefix = region == 'neuro' ? 'neuro · ' : '';
+    return {
+      'id': m['id'] ?? m['panel_id'] ?? '',
+      'display_name': '$regionPrefix${realType.replaceAll('_', ' ')} — ${_fmtDate(m['generated_at'])}',
+      'content_type': 'sse_panel',
+      'created_at': m['generated_at'],
+      'thumbnail_url': m['r2_url'],
+      'starred': false,
+      '_sse': m,
+      '_archetype': archetype,
+    };
+  }
+
+  Map<String, dynamic>? _archetypeCard(Map archetype) {
+    if (archetype['archetype_image_url'] == null) return null;
+    return {
+      'id': 'archetype',
+      'display_name': '${archetype['archetype_hint'] ?? 'Your Archetype'}',
+      'content_type': 'sse_archetype',
+      'thumbnail_url': archetype['archetype_image_url'],
+      'starred': false,
+      '_sse': {'r2_url': archetype['archetype_image_url'], 'narrative_text': 'This is you in the Thera-World.'},
+    };
+  }
+
+  void _sortSseItems(List<Map<String, dynamic>> mapped) {
+    // Order: today's stills first (journey before storyboard on the same
+    // day), then newest first, archetype card last. A stale journey still
+    // must never outrank today's daily panel.
+    final nowUtc = DateTime.now().toUtc();
+    DateTime? when(Map<String, dynamic> it) =>
+        DateTime.tryParse((it['created_at'] ?? '').toString())?.toUtc();
+    bool isToday(DateTime? d) =>
+        d != null &&
+        d.year == nowUtc.year &&
+        d.month == nowUtc.month &&
+        d.day == nowUtc.day;
+    mapped.sort((a, b) {
+      final aType = a['content_type']?.toString() ?? '';
+      final bType = b['content_type']?.toString() ?? '';
+      if (aType == 'sse_archetype' && bType != 'sse_archetype') return 1;
+      if (bType == 'sse_archetype' && aType != 'sse_archetype') return -1;
+      final aD = when(a), bD = when(b);
+      final aT = isToday(aD) ? 0 : 1, bT = isToday(bD) ? 0 : 1;
+      if (aT != bT) return aT.compareTo(bT);
+      if (aD != null && bD != null && aD != bD) return bD.compareTo(aD);
+      if (aD == null && bD != null) return 1;
+      if (bD == null && aD != null) return -1;
+      final aJourney = (a['_sse'] is Map &&
+              ((a['_sse']['panel_type'] ?? '') == 'journey'))
+          ? 0
+          : 1;
+      final bJourney = (b['_sse'] is Map &&
+              ((b['_sse']['panel_type'] ?? '') == 'journey'))
+          ? 0
+          : 1;
+      return aJourney.compareTo(bJourney);
+    });
+  }
+
+  Future<void> _loadSSEPanels({bool append = false}) async {
     try {
-      final uri = Uri.parse('$_baseUrl/api/sse-client/journey/panels');
+      final offset = append ? _sseOffset : 0;
+      final uri = Uri.parse('$_baseUrl/api/sse-client/journey/panels').replace(
+        queryParameters: {
+          'limit': '$_pageSize',
+          'offset': '$offset',
+        },
+      );
       final resp = await http.get(uri, headers: _authHeaders).timeout(const Duration(seconds: 10));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         final data = jsonDecode(resp.body);
         final panels = data['panels'] as List? ?? [];
-        final archetype = data['archetype'] as Map? ?? {};
+        final archetype = Map<String, dynamic>.from((data['archetype'] as Map?) ?? _sseArchetype);
         final mapped = panels.map<Map<String, dynamic>>((p) {
-          final m = Map<String, dynamic>.from(p as Map);
-          final panelTone = (m['panel_tone'] ?? '').toString();
-          final panelType = (m['panel_type'] ?? 'panel').toString();
-          final realType =
-              panelTone.isNotEmpty && _kKnownSseDeliveryTypes.contains(panelTone) ? panelTone : panelType;
-          final region = (m['region'] ?? '').toString();
-          final regionPrefix = region == 'neuro' ? 'neuro · ' : '';
-          return {
-            'id': m['id'] ?? m['panel_id'] ?? '',
-            'display_name': '$regionPrefix${realType.replaceAll('_', ' ')} — ${_fmtDate(m['generated_at'])}',
-            'content_type': 'sse_panel',
-            'created_at': m['generated_at'],
-            'thumbnail_url': m['r2_url'],
-            'starred': false,
-            '_sse': m,
-            '_archetype': archetype,
-          };
+          return _mapSsePanel(Map<String, dynamic>.from(p as Map), archetype);
         }).toList();
-        if (archetype['archetype_image_url'] != null) {
-          mapped.add({
-            'id': 'archetype',
-            'display_name': '${archetype['archetype_hint'] ?? 'Your Archetype'}',
-            'content_type': 'sse_archetype',
-            'thumbnail_url': archetype['archetype_image_url'],
-            'starred': false,
-            '_sse': {'r2_url': archetype['archetype_image_url'], 'narrative_text': 'This is you in the Thera-World.'},
-          });
-        }
-        // Order: today's stills first (journey before storyboard on the same
-        // day), then newest first, archetype card last. A stale journey still
-        // must never outrank today's daily panel.
-        final nowUtc = DateTime.now().toUtc();
-        DateTime? _when(Map<String, dynamic> it) =>
-            DateTime.tryParse((it['created_at'] ?? '').toString())?.toUtc();
-        bool _isToday(DateTime? d) =>
-            d != null &&
-            d.year == nowUtc.year &&
-            d.month == nowUtc.month &&
-            d.day == nowUtc.day;
-        mapped.sort((a, b) {
-          final aType = a['content_type']?.toString() ?? '';
-          final bType = b['content_type']?.toString() ?? '';
-          if (aType == 'sse_archetype' && bType != 'sse_archetype') return 1;
-          if (bType == 'sse_archetype' && aType != 'sse_archetype') return -1;
-          final aD = _when(a), bD = _when(b);
-          final aT = _isToday(aD) ? 0 : 1, bT = _isToday(bD) ? 0 : 1;
-          if (aT != bT) return aT.compareTo(bT);
-          if (aD != null && bD != null && aD != bD) return bD.compareTo(aD);
-          if (aD == null && bD != null) return 1;
-          if (bD == null && aD != null) return -1;
-          final aJourney = (a['_sse'] is Map &&
-                  ((a['_sse']['panel_type'] ?? '') == 'journey'))
-              ? 0
-              : 1;
-          final bJourney = (b['_sse'] is Map &&
-                  ((b['_sse']['panel_type'] ?? '') == 'journey'))
-              ? 0
-              : 1;
-          return aJourney.compareTo(bJourney);
+        final hasMore = data['has_more'] == true || panels.length >= _pageSize;
+        setState(() {
+          _sseArchetype = archetype;
+          _sseHasMore = hasMore && panels.isNotEmpty;
+          if (append) {
+            final existing = _items.where((e) => e['content_type'] != 'sse_archetype').toList();
+            final seen = existing.map((e) => e['id']?.toString()).toSet();
+            final fresh = mapped.where((e) => !seen.contains(e['id']?.toString())).toList();
+            existing.addAll(fresh);
+            final card = _archetypeCard(archetype);
+            if (card != null) existing.add(card);
+            _items = existing;
+            _sseOffset = offset + panels.length;
+            if (panels.isEmpty || fresh.isEmpty) _sseHasMore = false;
+          } else {
+            _sortSseItems(mapped);
+            final card = _archetypeCard(archetype);
+            if (card != null) mapped.add(card);
+            _items = mapped;
+            _sseOffset = panels.length;
+          }
         });
-        setState(() => _items = mapped);
       }
     } catch (e) {
-      setState(() => _items = []);
+      if (!append) setState(() => _items = []);
     }
   }
 
@@ -302,13 +395,15 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
     );
   }
 
-  Future<void> _searchItems() async {
+  Future<void> _searchItems({bool append = false}) async {
     if (_searchQuery.trim().isEmpty) return;
+    final offset = append ? _searchOffset : 0;
     final uri = Uri.parse('$_baseUrl/api/v1/vault/search').replace(
       queryParameters: {
         'user_id': _userId,
         'q': _searchQuery.trim(),
-        'max_results': '50',
+        'max_results': '$_pageSize',
+        'offset': '$offset',
       },
     );
     final resp = await http.get(
@@ -321,7 +416,20 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
       if (_starredOnly) {
         items = items.where((e) => e['starred'] == true).toList();
       }
-      setState(() => _items = items.map((e) => Map<String, dynamic>.from(e as Map)).toList());
+      final mapped = items.map((e) => _normalizeVaultItem(Map<String, dynamic>.from(e as Map))).toList();
+      setState(() {
+        if (append) {
+          final seen = _items.map((e) => e['id']?.toString()).toSet();
+          final fresh = mapped.where((e) => !seen.contains(e['id']?.toString())).toList();
+          _items = [..._items, ...fresh];
+          _searchOffset = offset + mapped.length;
+          _searchHasMore = mapped.length >= _pageSize && fresh.isNotEmpty;
+        } else {
+          _items = mapped;
+          _searchOffset = mapped.length;
+          _searchHasMore = mapped.length >= _pageSize;
+        }
+      });
     } else {
       throw Exception('Search failed: ${resp.statusCode}');
     }
@@ -433,8 +541,12 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
                       onSelected: (v) {
                         setState(() {
                           _selectedFolderId = id;
-                          _loadItems();
+                          _sseOffset = 0;
+                          _sseHasMore = false;
+                          _folderPage = 1;
+                          _folderPages = 1;
                         });
+                        _loadItems();
                       },
                       backgroundColor: _VaultDesign.bgElevated,
                       selectedColor: accent.withOpacity(0.3),
@@ -560,6 +672,17 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
           ]),
         ),
       Expanded(child: _isGrid ? _buildGrid() : _buildList()),
+      if (_canLoadMore)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: TextButton(
+            onPressed: _loadingMore ? null : _loadMore,
+            child: Text(
+              _loadingMore ? 'Loading…' : 'Load older',
+              style: const TextStyle(color: _VaultDesign.gold),
+            ),
+          ),
+        ),
     ]);
   }
 
@@ -936,7 +1059,10 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
 
   void _openSSEPanel(Map<String, dynamic> item) {
     final sse = item['_sse'] as Map<String, dynamic>? ?? {};
-    final imgUrl = sse['r2_url']?.toString() ?? '';
+    final imgUrl = sse['r2_url']?.toString() ??
+        item['thumbnail_url']?.toString() ??
+        item['blob_url']?.toString() ??
+        '';
     final narrative = sse['narrative_text']?.toString() ?? '';
     final biome = sse['biome']?.toString() ?? '';
     final tone = sse['panel_tone']?.toString() ?? '';
@@ -1106,12 +1232,14 @@ class _VaultItemCard extends StatelessWidget {
                             alignment: Alignment.center,
                             child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 22),
                           )
-                        : Image.network(
-                            thumb,
-                            width: 32,
-                            height: 32,
-                            fit: BoxFit.cover,
-                            webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                        : IgnorePointer(
+                            child: Image.network(
+                              thumb,
+                              width: 32,
+                              height: 32,
+                              fit: BoxFit.cover,
+                              webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                            ),
                           ),
                   )
                 else
@@ -1208,12 +1336,14 @@ class _VaultItemTile extends StatelessWidget {
                       alignment: Alignment.center,
                       child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 32),
                     )
-                  : Image.network(
-                      thumb,
-                      width: 48,
-                      height: 48,
-                      fit: BoxFit.cover,
-                      webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                  : IgnorePointer(
+                      child: Image.network(
+                        thumb,
+                        width: 48,
+                        height: 48,
+                        fit: BoxFit.cover,
+                        webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                      ),
                     ),
             )
           : Icon(isImage ? Icons.image : Icons.description, color: _VaultDesign.gold, size: 28),

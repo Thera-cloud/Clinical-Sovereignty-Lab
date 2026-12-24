@@ -3,7 +3,7 @@ Analytics & Admin API Routes
 Platform-wide analytics, crisis monitoring, and admin functions
 """
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends, Request, Query
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime, timedelta, timezone
@@ -6240,17 +6240,23 @@ def _refresh_presigned(url: str | None) -> str | None:
 
 
 @sse_client_router.get("/journey/panels")
-async def sse_client_journey_panels(request: Request, _user: dict = Depends(_sse_auth)):
+async def sse_client_journey_panels(
+    request: Request,
+    _user: dict = Depends(_sse_auth),
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0, le=2000),
+):
     hw_id = _user.get("hardware_id") or _user.get("user_id") or ""
     uname = _user.get("username") or ""
     ids = [i for i in {hw_id, uname} if i]
     pool = request.app.state.db_pool
+    fetch_n = min(offset + limit, 2050)
     async with pool.acquire() as conn:
         rows_j = await conn.fetch(
             "SELECT panel_id::text as id, panel_type, r2_url, narrative_text, biome, character_manifest, "
             "panel_tone, generated_at, crystal_domains_used, viewed_at, "
             "COALESCE(region, 'origin') AS region "
-            "FROM sse_panel_log WHERE user_id = ANY($1) ORDER BY generated_at DESC LIMIT 50", ids)
+            "FROM sse_panel_log WHERE user_id = ANY($1) ORDER BY generated_at DESC LIMIT $2", ids, fetch_n)
         rows_w = await conn.fetch(
             "SELECT log_id::text as id, generation_type::text as panel_type, r2_url, "
             "COALESCE(NULLIF(btrim(client_narrative_text), ''), "
@@ -6265,13 +6271,15 @@ async def sse_client_journey_panels(request: Request, _user: dict = Depends(_sse
             "generation_type::text as panel_tone, generated_at, NULL::timestamptz as viewed_at "
             "FROM sse_delivery_generation_log WHERE user_id = ANY($1) "
             "AND r2_url IS NOT NULL AND r2_url != '' "
-            "ORDER BY generated_at DESC LIMIT 50", ids)
+            "ORDER BY generated_at DESC LIMIT $2", ids, fetch_n)
         uid = hw_id or uname
         j = await conn.fetchrow("SELECT current_biome, dominant_character FROM sse_user_journeys WHERE user_id = ANY($1) LIMIT 1", ids)
         f = await conn.fetchrow("SELECT archetype_hint, archetype_image_url FROM sse_identity_forge WHERE user_id = ANY($1) LIMIT 1", ids)
     _journey_ids = {str(r["id"]) for r in rows_j}
-    merged = sorted([dict(r) for r in rows_j] + [dict(r) for r in rows_w],
-                     key=lambda x: x.get("generated_at") or "", reverse=True)[:50]
+    merged_all = sorted([dict(r) for r in rows_j] + [dict(r) for r in rows_w],
+                     key=lambda x: x.get("generated_at") or "", reverse=True)
+    merged = merged_all[offset:offset + limit]
+    has_more = (len(merged_all) > offset + limit) or (len(rows_j) >= fetch_n) or (len(rows_w) >= fetch_n)
     from datetime import datetime as _dt, timezone as _tz
     _today_utc = _dt.now(_tz.utc).date()
     for panel in merged:
@@ -6286,7 +6294,10 @@ async def sse_client_journey_panels(request: Request, _user: dict = Depends(_sse
     return {
         "archetype": archetype,
         "journey": dict(j) if j else {},
-        "panels": merged
+        "panels": merged,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
     }
 
 
@@ -6294,7 +6305,13 @@ async def sse_client_journey_panels(request: Request, _user: dict = Depends(_sse
 async def sse_panel_viewed(panel_id: str, request: Request, _user: dict = Depends(_sse_auth)):
     pool = request.app.state.db_pool
     async with pool.acquire() as conn:
-        await conn.execute("UPDATE sse_panel_log SET viewed_at=now() WHERE panel_id=$1", panel_id)
+        hw_id = _user.get("hardware_id") or _user.get("user_id") or ""
+        uname = _user.get("username") or ""
+        ids = [i for i in {hw_id, uname} if i]
+        await conn.execute(
+            "UPDATE sse_panel_log SET viewed_at=now() WHERE panel_id::text=$1 AND user_id = ANY($2)",
+            panel_id, ids,
+        )
     return {"status": "marked_viewed", "panel_id": panel_id}
 
 _widget_cache: dict = {}
