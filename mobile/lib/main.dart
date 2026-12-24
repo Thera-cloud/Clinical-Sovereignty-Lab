@@ -1598,6 +1598,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
   // Nevedal biometric integration
   final NevedalService _nevedal = NevedalService();
   bool _nevedalReady = false;
+  bool _neuralLinkAnnounced = false;
 
   // Avatar Mode (Top Tier / Sovereign Circle only)
   bool _avatarModeEnabled = false;
@@ -1808,7 +1809,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
       _socket = null;
       _bindSocketListeners();
       if (mounted) setState(() => _connectionStatus = "ONLINE (SECURE)");
-      _addSystemMsg("Neural Link Established.");
+      _announceNeuralLink();
       if (!isNativeIOS && !_nevedalReady) {
         _nevedalReady = true;
         _nevedal.initialize(
@@ -1933,7 +1934,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
 
       if (data['type'] == 'login_success') {
         setState(() => _connectionStatus = "ONLINE (SECURE)");
-        _addSystemMsg("Neural Link Established.");
+        _announceNeuralLink();
         _loadAiDependentLoginRecap();
 
         if (!isNativeIOS && _socket != null && !_nevedalReady) {
@@ -2125,6 +2126,12 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
     }
   }
 
+  void _announceNeuralLink() {
+    if (_neuralLinkAnnounced) return;
+    _neuralLinkAnnounced = true;
+    _addSystemMsg("Neural Link Established.");
+  }
+
   void _addSystemMsg(String msg) {
     final tagged = "[SYSTEM]: $msg";
     if (_chatHistory.isNotEmpty && _chatHistory.last == tagged) return;
@@ -2211,6 +2218,7 @@ class _NeuralInterfaceState extends State<NeuralInterface> with WidgetsBindingOb
       _chatController.clear();
       _scrollToBottom();
     });
+    FocusManager.instance.primaryFocus?.unfocus();
   }
 
   void _scrollToBottom() {
@@ -3206,6 +3214,10 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
       });
       _hubDoneSub = _ClientWsHub.done.listen((_) {
         debugLog('>>> SANCTUARY: Hub channel closed; awaiting hub revival');
+        if (_ClientWsHub.replacedByNewLogin) {
+          if (mounted) _showError('Signed in elsewhere.');
+          return;
+        }
         if (!_isManuallyDisconnected && mounted) _scheduleHubRejoin();
       });
       // Hub is already authed -> jump straight to sanctuary join/create.
@@ -3247,6 +3259,10 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
     });
     _hubDoneSub = _ClientWsHub.done.listen((_) {
       debugLog('>>> SANCTUARY: Hub channel closed; awaiting hub revival');
+      if (_ClientWsHub.replacedByNewLogin) {
+        if (mounted) _showError('Signed in elsewhere.');
+        return;
+      }
       if (!_isManuallyDisconnected && mounted) _scheduleHubRejoin();
     });
 
@@ -3829,6 +3845,7 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
   /// _LobbyScreenState._connectToBridge. Caps at ~30s, gives up after _maxReconnectAttempts.
   void _scheduleReconnect() {
     if (_isManuallyDisconnected || !mounted) return;
+    if (_ClientWsHub.replacedByNewLogin) return;
 
     // Hub-borrow mode: chat screen owns reconnect. Don't open a duplicate WS;
     // poll for hub channel revival and resend sanctuary_join when it returns.
@@ -3869,6 +3886,7 @@ class _FamilySanctuaryScreenState extends State<FamilySanctuaryScreen> with Widg
   /// _maxHubRejoinAttempts (~30s) still applies as a final backstop.
   void _scheduleHubRejoin() {
     if (_isManuallyDisconnected || !mounted) return;
+    if (_ClientWsHub.replacedByNewLogin) return;
     _hubRejoinTimer?.cancel();
 
     if (_hubRejoinAttempts >= _maxHubRejoinAttempts) {
@@ -7075,6 +7093,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
             _isConnected = false;
             _statusMessage = "Disconnected.\n$_serverUrl";
           });
+          if (_ClientWsHub.replacedByNewLogin) return;
           _scheduleReconnect();
         }
       });
@@ -7098,6 +7117,7 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
   }
 
   void _scheduleReconnect() {
+    if (_ClientWsHub.replacedByNewLogin) return;
     if (_reconnectAttempts >= _maxReconnectAttempts) {
       if (mounted) {
         setState(() => _statusMessage = "Unable to reach server. Pull down to retry.");
@@ -11368,19 +11388,32 @@ class _Header extends StatelessWidget {
 class _ClientWsHub {
   static WebSocketChannel? channel;
   static StreamSubscription<dynamic>? _hubPipe;
+  static int? lastCloseCode;
+  static String? lastCloseReason;
   static final StreamController<dynamic> _hubIn = StreamController<dynamic>.broadcast();
   static final StreamController<Object> _hubErr = StreamController<Object>.broadcast();
   static final StreamController<void> _hubDone = StreamController<void>.broadcast();
   static Stream<dynamic> get inbound => _hubIn.stream;
   static Stream<Object> get errors => _hubErr.stream;
   static Stream<void> get done => _hubDone.stream;
+  static bool get replacedByNewLogin {
+    if (lastCloseCode == 4001) return true;
+    return (lastCloseReason ?? '').contains('session_replaced_by_new_login');
+  }
   static void attach(WebSocketChannel ch) {
     channel = ch;
+    lastCloseCode = null;
+    lastCloseReason = null;
     _hubPipe?.cancel();
     _hubPipe = ch.stream.listen(
       (m) { if (!_hubIn.isClosed) _hubIn.add(m); },
       onError: (e) { if (!_hubErr.isClosed) _hubErr.add(e is Object ? e : Object()); },
-      onDone: () { channel = null; if (!_hubDone.isClosed) _hubDone.add(null); },
+      onDone: () {
+        lastCloseCode = ch.closeCode;
+        lastCloseReason = ch.closeReason;
+        channel = null;
+        if (!_hubDone.isClosed) _hubDone.add(null);
+      },
     );
   }
 }
@@ -11392,6 +11425,7 @@ class ClientWsHub {
   static Stream<dynamic> get inbound => _ClientWsHub.inbound;
   static Stream<Object> get errors => _ClientWsHub.errors;
   static Stream<void> get done => _ClientWsHub.done;
+  static bool get replacedByNewLogin => _ClientWsHub.replacedByNewLogin;
   static void attach(WebSocketChannel ch) => _ClientWsHub.attach(ch);
 }
 

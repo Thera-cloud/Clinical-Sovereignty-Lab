@@ -1736,6 +1736,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   // ── LN entry greeting: one blended open (welcome + check-in + one step) ──
   bool _entryGreetingRequested = false;
   bool _entryGreetingShown = false;
+  bool _neuralLinkAnnounced = false;
   final Set<int> _dismissedSuggestions = {};
 
   // Nevedal biometric integration
@@ -1921,7 +1922,6 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         'isListening': _isListening,
       });
       // #endregion
-      if (mounted) setState(() {});
     }
     // Selection becomes stale whenever the draft changes.
     _clearSelection();
@@ -1977,7 +1977,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   void _applyHubWarmStart() {
     _scheduleBackoffDecay();
     if (mounted) setState(() => _connectionStatus = "ONLINE (SECURE)");
-    _addSystemMsg("Neural Link Established.");
+    _announceNeuralLink();
     _fetchEntryGreeting();
     if (!isNativeIOS) {
       _updateMetricsFromProfile(widget.currentUserProfile ?? {});
@@ -2008,6 +2008,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       _socketSub = ClientWsHub.inbound.listen(_handleSocketMessage);
       _socketErrSub = ClientWsHub.errors.listen((e) {
         _debugLog("Neural socket error: $e");
+        if (ClientWsHub.replacedByNewLogin) {
+          if (mounted) {
+            setState(() => _connectionStatus = "Signed in elsewhere");
+          }
+          return;
+        }
         if (mounted)
           setState(() =>
               _connectionStatus = "Connection interrupted. Reconnecting...");
@@ -2015,6 +2021,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       });
       _socketDoneSub = ClientWsHub.done.listen((_) {
         _nevedalReady = false;
+        if (ClientWsHub.replacedByNewLogin) {
+          if (mounted) {
+            setState(() => _connectionStatus = "Signed in elsewhere");
+          }
+          return;
+        }
         if (mounted) setState(() => _connectionStatus = "Reconnecting...");
         _scheduleReconnect();
       });
@@ -2030,6 +2042,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         _socketSub = ClientWsHub.inbound.listen(_handleSocketMessage);
         _socketErrSub = ClientWsHub.errors.listen((e) {
           _debugLog("Neural socket error: $e");
+          if (ClientWsHub.replacedByNewLogin) {
+            if (mounted) {
+              setState(() => _connectionStatus = "Signed in elsewhere");
+            }
+            return;
+          }
           if (mounted)
             setState(() =>
                 _connectionStatus = "Connection interrupted. Reconnecting...");
@@ -2037,6 +2055,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         });
         _socketDoneSub = ClientWsHub.done.listen((_) {
           _nevedalReady = false;
+          if (ClientWsHub.replacedByNewLogin) {
+            if (mounted) {
+              setState(() => _connectionStatus = "Signed in elsewhere");
+            }
+            return;
+          }
           if (mounted) setState(() => _connectionStatus = "Reconnecting...");
           _scheduleReconnect();
         });
@@ -2056,6 +2080,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   }
 
   void _scheduleReconnect() {
+    if (ClientWsHub.replacedByNewLogin) return;
     _reconnectTimer?.cancel();
     _backoffResetTimer?.cancel();
     final attempt = _reconnectAttempts.clamp(0, 10);
@@ -2150,7 +2175,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         }
         _scheduleBackoffDecay();
         setState(() => _connectionStatus = "ONLINE (SECURE)");
-        _addSystemMsg("Neural Link Established.");
+        _announceNeuralLink();
         _fetchEntryGreeting();
 
         final profile = data['profile'] ?? {};
@@ -4257,6 +4282,12 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     );
   }
 
+  void _announceNeuralLink() {
+    if (_neuralLinkAnnounced) return;
+    _neuralLinkAnnounced = true;
+    _addSystemMsg("Neural Link Established.");
+  }
+
   void _addSystemMsg(String msg) {
     final tagged = "[SYSTEM]: $msg";
     if (_chatHistory.isNotEmpty && _chatHistory.last == tagged) return;
@@ -5220,6 +5251,11 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       if (!_aiDataConsentGiven) return;
     }
 
+    if (ClientWsHub.replacedByNewLogin) {
+      _addSystemMsg("This chat is open somewhere else.");
+      return;
+    }
+
     if (_wsCh == null || _connectionStatus.contains("DISCONNECTED")) {
       // FIX-H
       _addSystemMsg("Link is dead. Reconnecting...");
@@ -5253,6 +5289,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       _chatController.clear();
       _scrollToBottom();
     });
+    FocusManager.instance.primaryFocus?.unfocus();
     if (_avatarModeEnabled && _avatarClientMoodMirror && _canUseAvatarMode()) {
       _syncAvatarToClientMood();
     }

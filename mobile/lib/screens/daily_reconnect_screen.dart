@@ -27,6 +27,7 @@ class DailyReconnectScreen extends StatefulWidget {
 class _DailyReconnectScreenState extends State<DailyReconnectScreen> {
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
+  StreamSubscription<void>? _hubDoneSub;
   String _status = 'connecting';
   String? _sessionId;
   String _state = 'LOADING';
@@ -63,6 +64,7 @@ class _DailyReconnectScreenState extends State<DailyReconnectScreen> {
       _send({'type': 'reconnect_exit', 'session_id': _sessionId});
     }
     _sub?.cancel();
+    _hubDoneSub?.cancel();
     if (!_borrowedFromHub) {
       _channel?.sink.close();
     }
@@ -84,6 +86,14 @@ class _DailyReconnectScreenState extends State<DailyReconnectScreen> {
     _borrowedFromHub = true;
     _channel = ClientWsHub.channel;
     _sub = ClientWsHub.inbound.listen(_onMessage, onDone: _scheduleReconnect, onError: (_) => _scheduleReconnect);
+    _hubDoneSub?.cancel();
+    _hubDoneSub = ClientWsHub.done.listen((_) {
+      if (ClientWsHub.replacedByNewLogin) {
+        if (mounted) setState(() => _status = 'signed_in_elsewhere');
+        return;
+      }
+      _scheduleReconnect();
+    });
     if (alreadyOpen) {
       _status = 'ready';
       _send({'type': 'reconnect_get_or_create'});
@@ -92,6 +102,7 @@ class _DailyReconnectScreenState extends State<DailyReconnectScreen> {
 
   void _scheduleReconnect() {
     if (!mounted) return;
+    if (ClientWsHub.replacedByNewLogin) return;
     final attempt = _reconnectAttempts.clamp(0, 10);
     final baseMs = (1000 * (1 << attempt)).clamp(1000, 30000);
     _reconnectAttempts++;
