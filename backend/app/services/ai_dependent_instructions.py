@@ -212,15 +212,21 @@ def login_window_from_profile(profile: Optional[dict]) -> tuple[Optional[datetim
     extra = nested if isinstance(nested, dict) else _as_dict(nested)
     merged.update({k: v for k, v in extra.items() if k not in merged or merged.get(k) in (None, "")})
     raw_expiry = merged.get(AI_LOGIN_EXPIRES_AT)
+    if raw_expiry in (None, ""):
+        raw_expiry = merged.get("ai_link_expires_at")
     parsed = _parse_dt(raw_expiry)
     if parsed is not None:
         return parsed, "recorded"
     if raw_expiry not in (None, ""):
         return None, "unreadable"
     start = _parse_dt(merged.get(AI_JOINT_SIGNIN_AT))
+    if start is None:
+        start = _parse_dt(merged.get("ai_link_renewed_at"))
     if start is not None:
         return start + timedelta(days=LOGIN_WINDOW_DAYS), "recorded"
     raw_start = merged.get(AI_JOINT_SIGNIN_AT)
+    if raw_start in (None, ""):
+        raw_start = merged.get("ai_link_renewed_at")
     if raw_start not in (None, ""):
         return None, "unreadable"
     return None, "missing"

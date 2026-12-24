@@ -229,6 +229,41 @@ async def _apply_symbol_safety_intake(conversation: list, user_id: str, db_pool,
     return written
 
 
+_NO_HUMAN_FACE = re.compile(
+    r"(?i)\b("
+    r"no (human )?face|without a (human )?face|faceless|"
+    r"no fixed face|not a human (being|face)|no human being"
+    r")\b"
+)
+
+
+def visual_requests_no_human_face(text: str) -> bool:
+    return bool(_NO_HUMAN_FACE.search(text or ""))
+
+
+def build_archetype_image_prompt(
+    char_vis: str, archetype: str, *, ai_dependent: bool = False,
+) -> str:
+    """Portrait prompt. Keep the stored visual, including a no-human-face request."""
+    visual = (char_vis or "").strip()[:400]
+    prompt = (
+        f"{visual}, standing at the edge of a dark misty forest, "
+        f"{archetype} archetype, painterly style, muted warm palette with golden light accents, "
+        f"no text, no words, no lettering"
+    )
+    if visual_requests_no_human_face(visual):
+        prompt = (
+            f"{prompt}, no human face, no human portrait, "
+            f"figure without a human face"
+        )
+    if ai_dependent:
+        from app.services.ai_dependent import explicit_sex_lock_fragment
+        lock = explicit_sex_lock_fragment(char_vis, archetype)
+        if lock:
+            prompt = f"{prompt}, {lock}"
+    return prompt
+
+
 async def _generate_archetype_image(user_id: str, data: dict, db_pool, *, ai_dependent: bool = False) -> str | None:
     """Generate archetype image from character_visual + archetype_hint, store in R2."""
     char_vis = data.get("character_visual", "")
@@ -238,15 +273,39 @@ async def _generate_archetype_image(user_id: str, data: dict, db_pool, *, ai_dep
     try:
         from app.sse.infrastructure.grok_imagine_client import generate_image
         from app.sse.infrastructure.r2_storage import store_image
-        prompt = (f"{char_vis[:200]}, standing at the edge of a dark misty forest, "
-                  f"{archetype} archetype, painterly style, muted warm palette with golden light accents, "
-                  f"no text, no words, no lettering")
-        if ai_dependent:
-            from app.services.ai_dependent import explicit_sex_lock_fragment
-            lock = explicit_sex_lock_fragment(char_vis, archetype)
-            if lock:
-                prompt = f"{prompt}, {lock}"
-        image_bytes = await generate_image(prompt)
+        prompt = build_archetype_image_prompt(
+            char_vis, archetype, ai_dependent=ai_dependent,
+        )
+        negative_prompt = None
+        try:
+            from app.sse.symbol_safety import sanitize_image_prompt
+            prompt, negative_prompt = await sanitize_image_prompt(
+                prompt, user_id, db_pool,
+                cultural_context=data.get("cultural_context", "") or "",
+                spiritual_framework=data.get("spiritual_framework", "") or "",
+            )
+        except Exception as _sanitize_err:
+            logger.warning(
+                "Archetype image symbol sanitization failed for %s: %s",
+                user_id, _sanitize_err,
+            )
+        image_bytes = await generate_image(prompt, negative_prompt=negative_prompt)
+        if os.getenv("ENABLE_SYMBOL_VISION_GATE", "true").lower() == "true":
+            try:
+                from app.sse.symbol_vision_gate import validate_panel_image
+
+                async def _regen(p: str, neg: str) -> bytes:
+                    return await generate_image(p, negative_prompt=neg)
+
+                image_bytes, prompt, _gate_passed = await validate_panel_image(
+                    image_bytes, prompt, negative_prompt or "", user_id, db_pool,
+                    panel_id=f"archetype:{user_id}", regenerate_fn=_regen,
+                )
+            except Exception as _gate_err:
+                logger.warning(
+                    "Archetype image vision gate failed for %s: %s",
+                    user_id, _gate_err,
+                )
         r2_key = f"sse/archetype/{user_id}/archetype.png"
         r2_url = await store_image(image_bytes, r2_key)
         async with db_pool.acquire() as conn:
