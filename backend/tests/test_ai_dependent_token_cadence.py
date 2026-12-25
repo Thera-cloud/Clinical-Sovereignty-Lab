@@ -27,6 +27,7 @@ from app.services.ai_dependent_cadence import (
     PER_MINUTE_TURN_LIMIT,
     USED_KEY,
     evaluate_turn,
+    merge_day_count,
     raise_daily_limit,
 )
 from app.services.ai_dependent_tokens import (
@@ -211,6 +212,18 @@ def test_daily_limit_blocks_and_head_can_raise(flag_on):
         raise_daily_limit(0)
     with pytest.raises(ValueError):
         raise_daily_limit(MAX_DAILY_TURNS + 1)
+
+
+def test_stale_cache_cannot_rewind_the_same_day_count():
+    assert merge_day_count(42, DAY, 5, DAY, DAY) == 42
+    assert merge_day_count(5, DAY, 6, DAY, DAY) == 6
+    assert merge_day_count(80, "2026-12-20", 1, DAY, DAY) == 1
+    store = (ROOT / "backend/app/websocket/user_store.py").read_text()
+    assert "'ai_daily_turns_used'" in store
+    assert "'ai_daily_turns_on'" in store
+    cadence = (ROOT / "backend/app/services/ai_dependent_cadence.py").read_text()
+    assert "refresh_cadence_from_db" in cadence
+    assert "merge_day_count" in cadence
 
 
 def test_empty_pool_stops_without_spending_a_daily_turn(flag_on):

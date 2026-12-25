@@ -178,11 +178,26 @@ def _cap(text: str, limit: int) -> str:
     return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
+_MACHINE_TOPIC_RE = re.compile(
+    r"\[(?:Vault:|SSE Image:)|X-Amz-|r2\.cloudflarestorage\.com|https?://",
+    re.I,
+)
+
+
+def _spoken_topic(text: str) -> str:
+    """Keep a last-topic line only when a person could have said it."""
+    raw = " ".join((text or "").split())
+    if not raw or _MACHINE_TOPIC_RE.search(raw):
+        return ""
+    return _scrub(raw)
+
+
 def _scrub(text: str) -> str:
     out = text or ""
     for w in _LINGUISTIC_BAN:
         out = re.sub(rf"\b{re.escape(w)}\b", "", out, flags=re.I)
     out = re.sub(r"companion into the wound,?\s*", "", out, flags=re.I)
+    out = _MACHINE_TOPIC_RE.sub(" ", out)
     return re.sub(r"\s{2,}", " ", out).replace(" ,", ",").replace(" .", ".").strip()
 
 
@@ -336,10 +351,15 @@ async def gather_signals(db_pool: Any, user_id: str) -> EntrySignals:
 
             # last substantive topic (longest user turn in the last 3 sessions)
             recent_sessions = list(seen_sessions)[-3:]
-            cand = [r for r in rows if (r["session_id"] or r["created_at"].date().isoformat()) in recent_sessions and len(r["user_text"] or "") > 60]
+            cand = [
+                r for r in rows
+                if (r["session_id"] or r["created_at"].date().isoformat()) in recent_sessions
+                and len(r["user_text"] or "") > 60
+                and _spoken_topic(r["user_text"] or "")
+            ]
             if cand:
                 top = max(cand, key=lambda r: len(r["user_text"] or ""))
-                sig.last_topic = (top["user_text"] or "")[:280]
+                sig.last_topic = _spoken_topic(top["user_text"] or "")[:280]
                 sig.last_topic_at = top["created_at"].isoformat()
 
         # ── mood / coherence from Nevedal metrics
@@ -614,8 +634,8 @@ def compose_blend(s: EntrySignals) -> str:
 
     if s.working_through_topic:
         sentences.append(f"We still have “{_cap(s.working_through_topic, 120)}” on the table if you want it.")
-    elif s.last_topic:
-        sentences.append(f"We left off on “{_cap(s.last_topic, 140)}.”")
+    elif _spoken_topic(s.last_topic or ""):
+        sentences.append(f"We left off on “{_cap(_spoken_topic(s.last_topic or ''), 140)}.”")
     elif s.goals_active:
         g = s.goals_active[0]
         sentences.append(f"Your live goal is still “{_cap(g.get('text', ''), 90)}.”")

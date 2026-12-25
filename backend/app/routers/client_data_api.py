@@ -841,7 +841,7 @@ async def patch_client_timezone(request: Request, payload: dict, user=Depends(_r
 
 @router.get("/standing-request")
 async def get_standing_request(request: Request, user: dict = Depends(_require_auth)):
-    """Pinned 'how I want Nate with me' line. Empty until the client confirms it."""
+    """Pinned 'how I want Nate with me' line. Unconfirmed text is shown so the box matches storage."""
     username = (user.get("username") or "").strip()
     if not username:
         raise HTTPException(400, "username missing")
@@ -865,7 +865,7 @@ async def get_standing_request(request: Request, user: dict = Depends(_require_a
         return {"text": "", "confirmed": False, "theraworld_in_chat": False, "available": True}
     confirmed = bool(row["confirmed"])
     return {
-        "text": (row["standing_request"] or "") if confirmed else "",
+        "text": (row["standing_request"] or ""),
         "confirmed": confirmed,
         "theraworld_in_chat": bool(row["theraworld_in_chat"]),
         "available": True,

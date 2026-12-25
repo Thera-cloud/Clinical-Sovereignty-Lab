@@ -147,6 +147,22 @@ def test_stall_opener_keeps_a_long_continuation():
     store.delete(store.key("threads", uid))
 
 
+def test_short_real_reply_after_stock_opener_is_kept():
+    from app.services.attunement import store
+    from app.services.attunement.hooks import apply_postflight
+    from app.services.therapeutic_controller import TRANSPARENT_AUDIT_FALLBACK_MESSAGE
+
+    uid = "VERIFY_POSTFLIGHT_SHORT_REAL"
+    reply = (
+        TRANSPARENT_AUDIT_FALLBACK_MESSAGE
+        + " The plate is still on the table, and the fork is beside it."
+    )
+    out, _ = apply_postflight(uid, "I've lost it. I'm frozen.", reply)
+    assert "plate is still on the table" in out
+    assert "the reply dropped" not in out
+    store.delete(store.key("threads", uid))
+
+
 def test_heavy_line_is_repaired_without_a_cut_word():
     from app.services.attunement import store
     from app.services.attunement.hooks import apply_postflight

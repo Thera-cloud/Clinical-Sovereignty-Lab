@@ -82,11 +82,46 @@ def test_distress_suspends_and_strip_hides_the_note():
     )
     assert strip_private_note(leaked) == "She is defiant of the rule that love is earned."
     assert "Standing request:" not in strip_private_note("Standing request: Conversational friend.\nHello.")
+    leaked_spec = (
+        "Conduct spec for us: It would be a little funny to do it latherly.\n"
+        "The plate is still there."
+    )
+    cleaned_spec = strip_private_note(leaked_spec)
+    assert "latherly" not in cleaned_spec
+    assert "The plate is still there." in cleaned_spec
     messages = live_turns_to_messages([
         {"user_text": "hello there friend", "ai_text": leaked},
     ])
     assert "<turn>" not in messages[1]["content"]
     assert "She is defiant" in messages[1]["content"]
+
+
+def test_unconfirmed_joke_is_not_injected_as_conduct():
+    from app.services.main_chat_payload import assemble_stride_prompt
+
+    system, _messages, _cap = assemble_stride_prompt(
+        name="Claude Buddy",
+        user_text="The plate is still on the table.",
+        depth="faster",
+        plan_block="",
+        crystal_block="",
+        history_block="",
+        critical_block="",
+        live_turns=[],
+        panel_ctx="",
+        max_tokens=400,
+        autonomic_state="",
+        session_id="sess",
+        stance_addendum="",
+        safety_suffix="",
+        ios_mode=False,
+        has_vision=False,
+        standing_request="It would be a little funny to do it latherly.",
+        standing_confirmed=False,
+        theraworld_setting=False,
+    )
+    assert "latherly" not in system
+    assert "CONDUCT (not confirmed yet)" not in system
 
 
 def test_a_life_link_is_not_a_goodbye():

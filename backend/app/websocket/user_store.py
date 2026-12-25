@@ -447,7 +447,10 @@ class UserStore:
                                                 'program_id',
                                                 'custom_session_rate_cents',
                                                 'custom_session_rate_set_by',
-                                                'custom_session_rate_set_at'
+                                                'custom_session_rate_set_at',
+                                                'ai_daily_turn_limit',
+                                                'ai_daily_turns_used',
+                                                'ai_daily_turns_on'
                                             ])
                                             AND NOT (
                                                 (

@@ -10515,6 +10515,12 @@ class AzureCortex:
                 _ad_state = _adaptive_get_state(uid, profile=profile)
                 _ad_lock = _adaptive_get_lock(uid)
                 if _ad_state is not None and _ad_lock is not None:
+                    # QUANTUM-CRYSTAL-ARCH — reload the AI dependent day count before it is counted
+                    try:
+                        from app.services.ai_dependent_cadence import refresh_cadence_from_db
+                        await refresh_cadence_from_db(db_pool, profile)
+                    except Exception as _cadence_refresh_err:
+                        print(f">>> [CADENCE] refresh skipped: {_cadence_refresh_err}")
                     async with _ad_lock:
                         _adaptive_payload = _adaptive_mod.prepare_response(_ad_state, user_text, profile)
                     # QUANTUM-CRYSTAL-ARCH — Phase 1.5 classifier (parallel to regex, async)
