@@ -11474,6 +11474,40 @@ class AzureCortex:
                 _final_response = _final_response if (_final_response or "").strip() else "I'm having trouble connecting right now. Please try again in a moment."
                 await self._send(uid, _final_response, client_context=_ctx, turn_id=_turn_id)
 
+            # QUANTUM-CRYSTAL-ARCH — finish a truncated client reply in a second turn
+            if (
+                os.getenv("ENABLE_MAIN_CHAT_CONTINUE", "true").lower() in ("1", "true", "yes")
+                and _role == "CLIENT"
+                and not _dojo_drill
+                and not _is_search_synthesis
+                and _sovereign_generate
+                and _provider_used != "failed"
+                and (_final_response or "").strip()
+            ):
+                try:
+                    from app.services.main_chat_continue import (
+                        finish_truncated_reply as _finish_cut,
+                        reply_looks_truncated as _looks_cut,
+                    )
+                    if _looks_cut(_final_response):
+                        _joined_cut, _remain_cut, _cut_prov = await _finish_cut(
+                            _final_response,
+                            user_text,
+                            _sovereign_generate,
+                            system_prompt=system_prompt,
+                            temperature=locals().get("_user_temp", 0.7),
+                            max_tokens=locals().get("_len_cap", 900),
+                            history_messages=locals().get("_stride_hist"),
+                            session_stick_key=self._ensure_session_id(uid) if locals().get("_stride_hist") is not None else None,
+                            odpe_signal=_dojo_signal,
+                        )
+                        if _remain_cut:
+                            await self._send(uid, _remain_cut, client_context=_ctx, turn_id=str(uuid.uuid4()))
+                            _final_response = _joined_cut
+                            print(f">>> [CHAT-CONTINUE] finished truncated reply via {_cut_prov} (+{len(_remain_cut)} chars)")
+                except Exception as _cut_err:
+                    print(f">>> [CHAT-CONTINUE] skipped: {_cut_err}")
+
             # QUANTUM-CRYSTAL-ARCH — LIMINAL RESOLVE post-response
             if _lr_engine and lr_context and _final_response.strip():
                 try:
