@@ -3024,11 +3024,15 @@ class _ClientSettingsScreenState extends State<ClientSettingsScreen> {
 
   // ---- Weekly Coherence Brief ----
   void _showWeeklyBrief() {
-    showDialog(
+    showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _WeeklyBriefDialog(profile: _profile),
-    );
+    ).then((result) {
+      if (result != null && result['askNatePrompt'] != null && mounted) {
+        Navigator.pop(context, result);
+      }
+    });
   }
 
   // ---- Data Export ----
@@ -7671,6 +7675,9 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
   bool _loading = true;
   String _briefText = '';
   String _goal = '';
+  String _metricNotes = '';
+  String _talkPrompt = '';
+  String _weekLabel = '';
   Map<String, dynamic> _moodSummary = {};
   String? _error;
 
@@ -7690,15 +7697,20 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
       final resp = await http.get(
         Uri.parse('$baseUrl/api/research/nevedal/reports/brief'),
         headers: headers,
-      ).timeout(const Duration(seconds: 35));
+      ).timeout(const Duration(seconds: 45));
 
       if (resp.statusCode == 200) {
         final data = json.decode(resp.body);
         if (mounted) {
           setState(() {
-            _briefText = data['brief'] ?? '';
-            _goal = data['goal'] ?? '';
+            _briefText = _plainBrief(data['brief'] ?? '');
+            _goal = _plainBrief(data['goal'] ?? '');
             _moodSummary = Map<String, dynamic>.from(data['mood_summary'] ?? {});
+            _metricNotes = (_moodSummary['metric_notes'] ?? '').toString();
+            _talkPrompt = (_moodSummary['talk_prompt'] ?? '').toString();
+            final start = (_moodSummary['week_start'] ?? '').toString();
+            final end = (_moodSummary['week_end'] ?? '').toString();
+            _weekLabel = (start.isNotEmpty && end.isNotEmpty) ? '$start to $end' : '';
             _loading = false;
           });
         }
@@ -7716,7 +7728,7 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
       backgroundColor: const Color(0xFF0A0A0A),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400, maxHeight: 600),
+        constraints: const BoxConstraints(maxWidth: 400, maxHeight: 680),
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: _loading
@@ -7761,6 +7773,10 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
                       const SizedBox(height: 4),
                       Text('from Little Nate',
                         style: TextStyle(color: const Color(0xFF888888), fontSize: 12)),
+                      if (_weekLabel.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(_weekLabel, style: const TextStyle(color: Color(0xFF888888), fontSize: 11)),
+                      ],
                       const SizedBox(height: 16),
                       if (_moodSummary.isNotEmpty) ...[
                         Container(
@@ -7772,13 +7788,17 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceAround,
                             children: [
-                              _metricChip('Sessions', '${_moodSummary['sessions'] ?? 0}'),
-                              _metricChip('C_emo', '${(_moodSummary['avg_c_emo'] ?? 0).toStringAsFixed(2)}'),
-                              _metricChip('CEE', '${_moodSummary['cee_windows'] ?? 0}'),
+                              _metricChip('Days', '${_moodSummary['days_present'] ?? _moodSummary['sessions'] ?? 0}'),
+                              _metricChip('Check-in', _checkinLabel(_moodSummary['avg_c_emo'])),
+                              _metricChip('Moments', '${_moodSummary['cee_windows'] ?? 0}'),
                               _metricChip('Trend', _trendIcon(_moodSummary['trend'] ?? 'stable')),
                             ],
                           ),
                         ),
+                        if (_metricNotes.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(_metricNotes, style: const TextStyle(color: Color(0xFF888888), fontSize: 11, height: 1.4)),
+                        ],
                         const SizedBox(height: 16),
                       ],
                       Text(_briefText,
@@ -7807,9 +7827,19 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
                       ],
                       const SizedBox(height: 20),
                       Center(
-                        child: TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Close', style: TextStyle(color: Color(0xFFC9A962), fontSize: 14)),
+                        child: Column(
+                          children: [
+                            if (_talkPrompt.isNotEmpty)
+                              TextButton(
+                                onPressed: () => Navigator.pop(context, {'askNatePrompt': _talkPrompt}),
+                                child: const Text('Talk with Nate about this week',
+                                  style: TextStyle(color: Color(0xFFC9A962), fontSize: 14)),
+                              ),
+                            TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Close', style: TextStyle(color: Color(0xFFC9A962), fontSize: 14)),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -7836,6 +7866,15 @@ class _WeeklyBriefDialogState extends State<_WeeklyBriefDialog> {
       case 'dipping': return '↓';
       default: return '→';
     }
+  }
+
+  String _checkinLabel(dynamic value) {
+    if (value is num) return value.toStringAsFixed(2);
+    return '—';
+  }
+
+  String _plainBrief(dynamic value) {
+    return value.toString().replaceAll('**', '').replaceAll('__', '');
   }
 }
 

@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api/coherence", tags=["coherence"])
 
 _DATA_ROOT = Path(os.environ.get("DATA_DIR", "/app/data"))
 _VAULT_ROOT = _DATA_ROOT / "Vaults" / "Clients"
+_BRIDGE_VAULT_ROOT = Path(os.environ.get("BRIDGE_DATA_DIR", "/app/bridge_data")) / "Vaults" / "Clients"
 
 
 def _get_db_pool(request: Request):
@@ -201,7 +202,13 @@ async def get_client_coherence_report(
         raise HTTPException(status_code=403, detail="Access denied: you may only view your own coherence report")
     db_pool = _get_db_pool(request)
 
-    # Try PostgreSQL first
+    vault_metrics = _read_vault_metrics(hw_id)
+    vault_points = _cemo_points((vault_metrics or {}).get("history") or [])
+
+    # Client timeline lives in the bridge vault. Prefer it when it has a real series.
+    if vault_metrics and len(vault_points) >= 2:
+        return _build_report_from_vault(vault_metrics, date_from, date_to)
+
     pg_history = []
     pg_current = {}
     if db_pool:
@@ -209,29 +216,134 @@ async def get_client_coherence_report(
             pg_history, pg_current = await _load_coherence_from_pg(
                 db_pool, hw_id, date_from, date_to
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("coherence report PG load failed: %s", e)
+
+    pg_history = _collapse_identical_history(pg_history)
+    if len(pg_history) >= 2 and _history_span(pg_history) >= 0.02:
+        return _build_report_from_pg(pg_history, pg_current, date_from, date_to)
+
+    if vault_metrics:
+        return _build_report_from_vault(vault_metrics, date_from, date_to)
 
     if pg_history:
         return _build_report_from_pg(pg_history, pg_current, date_from, date_to)
 
-    # Fallback to JSON file if PostgreSQL returned nothing
-    metrics_path = _VAULT_ROOT / hw_id / "metrics.json"
-    if not metrics_path.exists():
-        return {
-            "current": {}, "trends": {}, "history": [],
-            "cee_experiences": [], "drift_periods": [],
-            "reply_therapy": {}, "mood_history": [], "cee_total": 0,
-        }
+    return {
+        "current": {}, "trends": {}, "history": [],
+        "cee_experiences": [], "drift_periods": [],
+        "reply_therapy": {}, "mood_history": [], "cee_total": 0,
+        "insight": _range_insight(date_from, date_to, []),
+    }
 
+
+def _resolve_metrics_path(hw_id: str) -> Optional[Path]:
+    for root in (_BRIDGE_VAULT_ROOT, _VAULT_ROOT):
+        path = root / hw_id / "metrics.json"
+        if path.exists():
+            return path
+    return None
+
+
+def _read_vault_metrics(hw_id: str) -> Optional[dict]:
+    path = _resolve_metrics_path(hw_id)
+    if not path:
+        return None
     try:
-        raw = metrics_path.read_text()
+        raw = path.read_text()
         metrics = json.loads(raw) if raw.strip() else {}
-    except Exception:
-        raise HTTPException(500, "Failed to read metrics")
+        return metrics if isinstance(metrics, dict) else None
+    except Exception as e:
+        logger.warning("coherence vault read failed: %s", e)
+        return None
 
-    ns = metrics.get("nevedal_state", {})
-    history = metrics.get("history", [])
+
+def _cemo_points(history) -> list:
+    return [
+        h for h in history
+        if isinstance(h, dict) and isinstance(h.get("C_emo"), (int, float))
+    ]
+
+
+def _history_span(history) -> float:
+    vals = [h["C_emo"] for h in _cemo_points(history)]
+    if len(vals) < 2:
+        return 0.0
+    return float(max(vals) - min(vals))
+
+
+def _collapse_identical_history(history: list) -> list:
+    collapsed = []
+    for point in history:
+        if not isinstance(point, dict):
+            continue
+        if collapsed:
+            prev = collapsed[-1]
+            same = (
+                prev.get("C_emo") == point.get("C_emo")
+                and prev.get("GAP") == point.get("GAP")
+                and prev.get("Quantum") == point.get("Quantum")
+            )
+            if same:
+                collapsed[-1] = point
+                continue
+        collapsed.append(point)
+    return collapsed
+
+
+def _range_label(date_from, date_to) -> str:
+    if date_from and date_to:
+        return f"{date_from} to {date_to}"
+    if date_from:
+        return f"from {date_from}"
+    if date_to:
+        return f"through {date_to}"
+    return "All recorded history"
+
+
+def _range_insight(date_from, date_to, vals) -> dict:
+    label = _range_label(date_from, date_to)
+    clean = [float(v) for v in vals if isinstance(v, (int, float))]
+    if len(clean) < 2:
+        summary = f"{label}: not enough recorded points yet to read this range."
+        return {
+            "range": label,
+            "summary": summary,
+            "points": len(clean),
+            "average": round(clean[0], 3) if clean else 0,
+            "peak": round(clean[0], 3) if clean else 0,
+            "low": round(clean[0], 3) if clean else 0,
+            "trend": "not_enough_data",
+        }
+    half = len(clean) // 2
+    first = sum(clean[:half]) / half
+    second = sum(clean[half:]) / (len(clean) - half)
+    if second > first + 0.03:
+        trend = "improving"
+    elif second < first - 0.03:
+        trend = "declining"
+    else:
+        trend = "stable"
+    avg = sum(clean) / len(clean)
+    summary = (
+        f"{label}: {len(clean)} readings. "
+        f"Check-in average {avg:.2f}, low {min(clean):.2f}, peak {max(clean):.2f}. "
+        f"Trend is {trend}."
+    )
+    return {
+        "range": label,
+        "summary": summary,
+        "points": len(clean),
+        "average": round(avg, 3),
+        "peak": round(max(clean), 3),
+        "low": round(min(clean), 3),
+        "trend": trend,
+    }
+
+
+def _build_report_from_vault(metrics: dict, date_from, date_to):
+    ns = metrics.get("nevedal_state", {}) or {}
+    history = metrics.get("history", []) or []
     mood_hist = ns.get("mood_history", [])
 
     if date_from or date_to:
@@ -371,6 +483,7 @@ async def get_client_coherence_report(
             }
             for h in history[-50:]
         ],
+        "insight": _range_insight(date_from, date_to, cemo_vals),
     }
 
 
@@ -406,10 +519,11 @@ async def _load_coherence_from_pg(db_pool, hw_id: str, date_from, date_to):
                        biometrics, recorded_at
                 FROM nevedal_metrics
                 WHERE user_id = $1 {date_clause}
-                ORDER BY recorded_at ASC
-                LIMIT 500""",
+                ORDER BY recorded_at DESC
+                LIMIT 2000""",
             *params,
         )
+        rows = list(reversed(rows))
 
         history = []
         for r in rows:
@@ -759,9 +873,9 @@ def _build_report_from_pg(history, current, date_from, date_to):
             "C_emo": current.get("C_emo", 0),
             "GAP": current.get("GAP", 0),
             "Quantum": current.get("Quantum", 0),
-            "mood": "neutral",
             "mood_trend": _trend([m.get("C_emo", 0) for m in history[-10:]]) if len(history) >= 4 else "stable",
-            "session_count": len(history),
+            "session_count": len({(h.get("timestamp") or "")[:10] for h in history if h.get("timestamp")}),
+            "mood": next((h.get("mood") for h in reversed(history) if h.get("mood")), "neutral"),
             "anxiety": 0,
             "engagement": 0,
             "risk_level": "LOW",
@@ -803,4 +917,5 @@ def _build_report_from_pg(history, current, date_from, date_to):
             }
             for h in history[-50:]
         ],
+        "insight": _range_insight(date_from, date_to, cemo_vals),
     }

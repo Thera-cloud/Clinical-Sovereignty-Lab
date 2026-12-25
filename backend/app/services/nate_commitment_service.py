@@ -120,6 +120,8 @@ async def list_commitments(db_pool: Any, hardware_id: str) -> List[Dict[str, Any
                 """,
                 hardware_id,
             )
+        from app.services.nate_commitment_extractor import is_operational_probe_text
+
         return [
             {
                 "id": str(r["id"]),
@@ -132,6 +134,7 @@ async def list_commitments(db_pool: Any, hardware_id: str) -> List[Dict[str, Any
                 "touch_count": r["touch_count"],
             }
             for r in rows
+            if not is_operational_probe_text(r["commitment_text"] or "")
         ]
     except Exception as e:
         logger.warning("commitment_service: list failed: %s", e)

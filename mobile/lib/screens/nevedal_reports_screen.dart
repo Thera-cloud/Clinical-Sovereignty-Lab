@@ -67,7 +67,10 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
     }
 
     const storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
-    _token ??= await storage.read(key: 'session_token');
+    _token ??= (widget.profile['token'] ?? '').toString();
+    if (_token == null || _token!.isEmpty) {
+      _token = await storage.read(key: 'session_token');
+    }
     if (_token == null || _token!.isEmpty) {
       if (mounted) setState(() { _error = 'Session expired.'; _loading = false; });
       return;
@@ -169,7 +172,18 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
           : _error != null && _report == null
               ? _buildError()
               : _report != null
-                  ? _buildDashboard()
+                  ? Stack(children: [
+                      _buildDashboard(),
+                      if (_loading)
+                        const Positioned(
+                          top: 0, left: 0, right: 0,
+                          child: LinearProgressIndicator(
+                            minHeight: 2,
+                            color: _Design.gold,
+                            backgroundColor: _Design.bgChamber,
+                          ),
+                        ),
+                    ])
                   : _buildEmpty(),
     );
   }
@@ -234,6 +248,8 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
     final gapVals = (gapTrends['values'] as List?)?.map((v) => (v as num).toDouble()).toList() ?? [];
     final quantumVals = (quantumTrends['values'] as List?)?.map((v) => (v as num).toDouble()).toList() ?? [];
     final timestamps = (cEmoTrends['timestamps'] as List?)?.map((t) => t.toString()).toList() ?? [];
+    final insight = _report!['insight'] as Map<String, dynamic>? ?? {};
+    final historyPoints = history.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -292,6 +308,8 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
             )).toList(),
           ),
         ),
+        const SizedBox(height: 12),
+        _rangeInsightCard(insight),
         const SizedBox(height: 20),
 
         // Multi-line chart
@@ -327,9 +345,11 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
                 final chartW = constraints.maxWidth;
                 const chartH = 180.0;
                 return GestureDetector(
-                  onTapUp: _showCEE && ceeExperiences.isNotEmpty
-                    ? (details) => _onChartCEETap(details.localPosition, chartW, chartH, ceeExperiences, timestamps, cEmoVals.length)
-                    : null,
+                  onTapUp: (details) => _onChartTap(
+                    details.localPosition, chartW, chartH,
+                    historyPoints, timestamps, cEmoVals, gapVals, quantumVals,
+                    ceeExperiences, insight,
+                  ),
                   child: SizedBox(
                     height: chartH,
                     child: CustomPaint(
@@ -449,6 +469,120 @@ class _NevedalReportsScreenState extends State<NevedalReportsScreen> {
         const SizedBox(height: 4),
         Text(label, style: const TextStyle(color: _Design.textSecondary, fontSize: 12)),
       ]),
+    );
+  }
+
+  Widget _rangeInsightCard(Map<String, dynamic> insight) {
+    final summary = (insight['summary'] ?? '').toString();
+    if (summary.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () => _showInsightSheet(
+        title: _selectedRange,
+        body: summary,
+        detail: insight,
+      ),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: _Design.bgElevated,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _Design.goldDim.withOpacity(0.25)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('RANGE INSIGHT', style: TextStyle(color: _Design.goldDim, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+          const SizedBox(height: 6),
+          Text(summary, style: const TextStyle(color: _Design.textPrimary, fontSize: 13, height: 1.4)),
+          const SizedBox(height: 4),
+          const Text('Tap for the full range reading.', style: TextStyle(color: _Design.textMuted, fontSize: 11)),
+        ]),
+      ),
+    );
+  }
+
+  void _onChartTap(
+    Offset tapPos,
+    double totalWidth,
+    double totalHeight,
+    List<Map<String, dynamic>> historyPoints,
+    List<String> ts,
+    List<double> cEmoVals,
+    List<double> gapVals,
+    List<double> quantumVals,
+    List<dynamic> cees,
+    Map<String, dynamic> insight,
+  ) {
+    if (cEmoVals.length < 2) return;
+    const chartLeft = 30.0;
+    final chartWidth = totalWidth - chartLeft - 8;
+    final maxPoints = cEmoVals.length;
+    var idx = 0;
+    var best = double.infinity;
+    for (var i = 0; i < maxPoints; i++) {
+      final x = chartLeft + (i / (maxPoints - 1)) * chartWidth;
+      final d = (tapPos.dx - x).abs();
+      if (d < best) {
+        best = d;
+        idx = i;
+      }
+    }
+    final point = idx < historyPoints.length ? historyPoints[idx] : <String, dynamic>{};
+    final stamp = (point['timestamp'] ?? (idx < ts.length ? ts[idx] : '')).toString();
+    final cemo = idx < cEmoVals.length ? cEmoVals[idx] : 0.0;
+    final gap = idx < gapVals.length ? gapVals[idx] : ((point['GAP'] as num?)?.toDouble() ?? 0);
+    final quantum = idx < quantumVals.length ? quantumVals[idx] : ((point['Quantum'] as num?)?.toDouble() ?? 0);
+    final avg = (insight['average'] as num?)?.toDouble();
+    final mood = (point['mood'] ?? '').toString();
+    final relation = avg == null
+        ? ''
+        : (cemo > avg + 0.02
+            ? ' This reading sits above the range average.'
+            : (cemo < avg - 0.02
+                ? ' This reading sits below the range average.'
+                : ' This reading sits near the range average.'));
+    final body = '${_formatTs(stamp)}: C_emo ${cemo.toStringAsFixed(2)}, GAP ${gap.toStringAsFixed(2)}, Quantum ${quantum.toStringAsFixed(2)}.$relation';
+    _showInsightSheet(
+      title: 'Point in $_selectedRange',
+      body: body,
+      detail: {
+        'mood': mood,
+        'range_summary': insight['summary'] ?? '',
+      },
+    );
+  }
+
+  void _showInsightSheet({
+    required String title,
+    required String body,
+    required Map<String, dynamic> detail,
+  }) {
+    final mood = (detail['mood'] ?? '').toString();
+    final rangeSummary = (detail['range_summary'] ?? detail['summary'] ?? '').toString();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: _Design.bgChamber,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Center(child: Container(width: 40, height: 4,
+            decoration: BoxDecoration(color: _Design.textMuted, borderRadius: BorderRadius.circular(2)))),
+          const SizedBox(height: 16),
+          Text(title, style: const TextStyle(color: _Design.gold, fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          Text(body, style: const TextStyle(color: _Design.textPrimary, fontSize: 14, height: 1.4)),
+          if (mood.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('Mood: ${_moodEmoji(mood)}', style: const TextStyle(color: _Design.textSecondary, fontSize: 13)),
+          ],
+          if (rangeSummary.isNotEmpty && rangeSummary != body) ...[
+            const SizedBox(height: 8),
+            Text(rangeSummary, style: const TextStyle(color: _Design.textSecondary, fontSize: 13, height: 1.4)),
+          ],
+          const SizedBox(height: 16),
+        ]),
+      ),
     );
   }
 

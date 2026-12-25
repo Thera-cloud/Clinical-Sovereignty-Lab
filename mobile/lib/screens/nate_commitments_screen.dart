@@ -156,6 +156,7 @@ class _NateCommitmentsScreenState extends State<NateCommitmentsScreen> {
                           final c = _items[i];
                           final text = (c['text'] ?? '').toString();
                           final target = (c['target_date'] ?? '').toString();
+                          final kind = (c['type'] ?? 'custom').toString().replaceAll('_', ' ');
                           final sensitive = (c['sensitivity'] ?? 'routine').toString() == 'sensitive';
                           return Container(
                             padding: const EdgeInsets.all(16),
@@ -168,10 +169,11 @@ class _NateCommitmentsScreenState extends State<NateCommitmentsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(text, style: const TextStyle(color: Colors.white, fontSize: 15)),
-                                if (target.isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(target, style: const TextStyle(color: _textSecondary, fontSize: 12)),
-                                ],
+                                const SizedBox(height: 6),
+                                Text(
+                                  target.isNotEmpty ? '$kind · $target' : '$kind · no date set',
+                                  style: const TextStyle(color: _textSecondary, fontSize: 12),
+                                ),
                                 if (sensitive)
                                   const Padding(
                                     padding: EdgeInsets.only(top: 6),

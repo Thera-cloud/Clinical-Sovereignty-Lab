@@ -1711,6 +1711,8 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   bool _standingTheraworld = false;
 
   // ── Nate Nudge state ──
+  // Parked: client inbox stays in the system; hide the bell until it is useful.
+  static const bool _nateNudgeInboxVisible = false;
   List<Map<String, dynamic>> _pendingNudges = [];
   bool _nudgeBannerDismissed = false;
 
@@ -1983,7 +1985,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
       _updateMetricsFromProfile(widget.currentUserProfile ?? {});
     _requestMetrics();
     }
-    _wsSend(jsonEncode({"type": "get_pending_nudges"}));
+    if (_nateNudgeInboxVisible) {
+      _wsSend(jsonEncode({"type": "get_pending_nudges"}));
+    }
     _checkSseIntake();
     _initNevedalOnce(
       ClientWsHub.channel!,
@@ -2200,7 +2204,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
         Timer(const Duration(milliseconds: 1500), () {
           if (mounted) _requestMetrics();
         });
-        _wsSend(jsonEncode({"type": "get_pending_nudges"}));
+        if (_nateNudgeInboxVisible) {
+          _wsSend(jsonEncode({"type": "get_pending_nudges"}));
+        }
         _checkSseIntake();
 
         final sk = ClientWsHub.channel ?? _socket;
@@ -2916,6 +2922,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
   }
 
   void _showNudgesSheet() {
+    if (!_nateNudgeInboxVisible) return;
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF0A0A0A),
@@ -6211,7 +6218,7 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                             ? 'AI Mode: ${_activeAiMode!.toUpperCase()}'
                             : 'AI Modes',
                       ),
-                      if (_pendingNudges.isNotEmpty)
+                      if (_nateNudgeInboxVisible && _pendingNudges.isNotEmpty)
                         Stack(
                           children: [
                             IconButton(
@@ -6315,6 +6322,20 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                                   ),
                                 );
                               }
+                            } else if (result is Map &&
+                                result['askNatePrompt'] != null &&
+                                mounted) {
+                              _chatController.text =
+                                  result['askNatePrompt'].toString().trim();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Your weekly brief is ready to send. Tap Send to talk with Nate.',
+                                  ),
+                                  backgroundColor: Color(0xFFC9A962),
+                                  duration: Duration(seconds: 4),
+                                ),
+                              );
                             } else if (result is Map &&
                                 result['askNateMessage'] != null &&
                                 mounted) {

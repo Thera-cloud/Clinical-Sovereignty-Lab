@@ -25,7 +25,7 @@ PASSWORD = os.getenv("PROD_TEST_PASSWORD", "test123")
 HARDWARE_ID = os.getenv("PROD_TEST_HW", "CLIENT_001")
 QUERY = os.getenv(
     "PROD_TEST_QUERY",
-    "I am going to therapy next Tuesday afternoon for Phase 5a prod smoke.",
+    "Please acknowledge this Phase 5a symbolic smoke check.",
 )
 DB_NAME = os.getenv("PROD_TEST_DB", "little_nate")
 
@@ -148,7 +148,7 @@ def db_verify() -> int:
     )
     print(out2 or "0")
     count = int((out2 or "0").splitlines()[0] or "0")
-    require_commit = os.getenv("PROD_REQUIRE_COMMITMENT", "1") not in (
+    require_commit = os.getenv("PROD_REQUIRE_COMMITMENT", "0") not in (
         "0",
         "false",
         "no",

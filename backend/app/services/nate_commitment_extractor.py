@@ -90,8 +90,15 @@ def symbolic_extraction_enabled() -> bool:
     )
 
 
+def is_operational_probe_text(text: str) -> bool:
+    lower = (text or "").lower()
+    return "prod smoke" in lower or "phase 5a prod" in lower
+
+
 def heuristic_prefilter(user_text: str) -> bool:
     if not user_text or len(user_text) < 12:
+        return False
+    if is_operational_probe_text(user_text):
         return False
     return bool(_TEMPORAL_RE.search(user_text) and _INTENT_RE.search(user_text))
 
