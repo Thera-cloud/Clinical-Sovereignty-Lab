@@ -47,9 +47,28 @@ def test_visual_follow_regex_no_longer_fires_on_everyday_words(text):
     "who is the knight in this scene?",
     "what about the figure on the bridge in the panel",
     "the scribe — what is he writing?",
+    "can you see these pictures",
 ])
 def test_visual_follow_regex_still_fires_on_panel_nouns(text):
     assert spc._VISUAL_FOLLOW_RE.search(text)
+
+
+@pytest.mark.parametrize("text", [
+    "can you see these pictures",
+    "Can you see the generated image?",
+    "what do you see in this panel",
+])
+def test_see_panel_regex_hits(text):
+    assert spc._SEE_PANEL_RE.search(text)
+
+
+@pytest.mark.parametrize("text", [
+    "can you see why I am upset",
+    "I had a hard day",
+    "look at my week",
+])
+def test_see_panel_regex_misses(text):
+    assert not spc._SEE_PANEL_RE.search(text)
 
 
 # ── thread state ──────────────────────────────────────────────────────────────
@@ -369,3 +388,91 @@ async def test_hard_day_during_panel_thread_does_not_attach_pixels(monkeypatch):
     )
     assert ctx == ""
     assert img is None
+
+
+@pytest.mark.asyncio
+async def test_see_ask_attaches_latest_pixels_without_open_thread(monkeypatch):
+    async def _no_evidence(*a, **k):
+        return {"chat": "", "crystals": "", "cycles": "", "reply_therapy": ""}
+
+    async def _fake_fetch(url):
+        if "today" in (url or ""):
+            return "data:image/jpeg;base64,todaypix"
+        return None
+
+    async def _latest(*a, **k):
+        return {
+            "panel_id": "cccccccc-dddd-eeee-ffff-000000000000",
+            "panel_type": "journey",
+            "r2_url": "mock://today.jpg",
+            "narrative_text": "You raise the lantern at the First Hearth.",
+            "biome": "hearthworld_of_returning",
+            "character_manifest": "Silent Oracle",
+            "panel_tone": "warm",
+            "crystal_domains_used": None,
+            "generated_at": NOW,
+            "is_today": True,
+            "is_stale": False,
+        }
+
+    monkeypatch.setattr(spc, "_gather_therapeutic_evidence", _no_evidence)
+    monkeypatch.setattr(spc, "_r2_url_to_data_url", _fake_fetch)
+    monkeypatch.setattr(spc, "_latest_journey_panel_row", _latest)
+    pool = _NamedPanelPool()
+    pool.history_rows = []
+    _, ctx, img = await spc.build_sse_panel_chat_context(
+        pool, PROFILE, "can you see these pictures",
+    )
+    assert "First Hearth" in ctx
+    assert img == "data:image/jpeg;base64,todaypix"
+    assert "attached as pixels" in ctx
+
+
+@pytest.mark.asyncio
+async def test_oracle_tie_keeps_last_discussed_coliseum(monkeypatch):
+    async def _no_evidence(*a, **k):
+        return {"chat": "", "crystals": "", "cycles": "", "reply_therapy": ""}
+
+    async def _fake_fetch(url):
+        if "coliseum" in (url or ""):
+            return "data:image/jpeg;base64,coliseumpix"
+        if "hearth" in (url or ""):
+            return "data:image/jpeg;base64,hearthpix"
+        return None
+
+    def _hearth_row():
+        return {
+            "panel_id": "dddddddd-eeee-ffff-0000-111111111111",
+            "panel_type": "journey",
+            "r2_url": "mock://hearth.jpg",
+            "narrative_text": "You raise the lantern at the First Hearth.",
+            "biome": "hearthworld_of_returning",
+            "character_manifest": "Silent Oracle",
+            "panel_tone": "warm",
+            "crystal_domains_used": None,
+            "generated_at": NOW,
+            "panel_metadata": None,
+            "region": "neuro",
+        }
+
+    monkeypatch.setattr(spc, "_gather_therapeutic_evidence", _no_evidence)
+    monkeypatch.setattr(spc, "_r2_url_to_data_url", _fake_fetch)
+    pool = _NamedPanelPool()
+    pool.panels[_hearth_row()["panel_id"]] = _hearth_row()
+
+    async def _fetch(sql, *args):
+        if "FROM conversation_history" in sql:
+            return pool.history_rows
+        if "FROM sse_panel_log" in sql:
+            return [_hearth_row(), _coliseum_row(), _forest_row()]
+        return []
+
+    pool.fetch = _fetch
+    _, ctx, img = await spc.build_sse_panel_chat_context(
+        pool, PROFILE,
+        "You've got the Oracle sitting in the white chair, and it can't be both.",
+        journey_open=True,
+    )
+    assert "pale raked sand" in ctx
+    assert "raise the lantern at the First Hearth" not in ctx
+    assert img == "data:image/jpeg;base64,coliseumpix"

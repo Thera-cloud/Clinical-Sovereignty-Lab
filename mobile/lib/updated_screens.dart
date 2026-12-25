@@ -3386,6 +3386,43 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     return cleaned.isEmpty ? 'Going deeper on this Thera-World panel.' : cleaned;
   }
 
+  bool _asksLittleNateToSeePanel(String text) {
+    final lower = text.toLowerCase();
+    if (lower.contains('referring to my vault item')) return false;
+    final visual = RegExp(
+      r'\b(pictures?|images?|panels?|scenes?|pixels?|generated)\b',
+    ).hasMatch(lower);
+    final see = RegExp(
+      r'(can|could|do|did) you see|what do you see|looking at|look at',
+    ).hasMatch(lower);
+    return visual && see;
+  }
+
+  /// Panel currently painted in chat, else the welcome still.
+  ({String id, String url})? _visibleTheraPanel() {
+    for (var i = _chatHistory.length - 1; i >= 0; i--) {
+      final msg = _chatHistory[i];
+      if (!msg.startsWith('[THERA_PANEL_IMG]|')) continue;
+      final parts = msg.split('|');
+      final url = parts.length > 1 ? parts[1] : '';
+      final pid = parts.length > 2 ? parts[2] : '';
+      if (pid.isNotEmpty) return (id: pid, url: url);
+    }
+    final pid = (_recapData?['last_panel_id'] ?? '').toString();
+    final url = (_recapData?['last_panel_url'] ?? '').toString();
+    if (pid.isEmpty) return null;
+    return (id: pid, url: url);
+  }
+
+  String _attachVisiblePanelForSight(String text) {
+    if (text.contains('[SSE Panel:') || text.contains('[SSE Image:')) return text;
+    if (!_asksLittleNateToSeePanel(text)) return text;
+    final panel = _visibleTheraPanel();
+    if (panel == null) return text;
+    final img = panel.url.isEmpty ? '' : '[SSE Image:${panel.url}]';
+    return '$img[SSE Panel:${panel.id}] $text';
+  }
+
   void _injectTheraPanelImage(String text) {
     final img = _sseImageTagRe.firstMatch(text);
     if (img == null) return;
@@ -5264,9 +5301,9 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
     }
 
     if (kDebugMode) print(">>> SENDING: $text");
-    _injectTheraPanelImage(text);
     // Keep [SSE Image:] on the wire so the bridge can attach pixels.
-    final outbound = text;
+    final outbound = _attachVisiblePanelForSight(text);
+    _injectTheraPanelImage(outbound);
     _lastUserMessage = outbound;
     _preferServerAvatar = false;
     final panelDepth = outbound.contains('[SSE Panel:') ||

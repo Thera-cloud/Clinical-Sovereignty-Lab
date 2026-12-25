@@ -40,9 +40,17 @@ _PANEL_FOLLOWUP_RE = re.compile(
     re.I,
 )
 _VISUAL_FOLLOW_RE = re.compile(
-    r"\b(?:scene|panel|image|picture|figure|knight|scribe|wings|hooded|"
+    r"\b(?:scenes?|panels?|images?|pictures?|figures?|knight|scribe|wings|hooded|"
     r"this one|in (?:the|this) (?:panel|image|scene)|"
     r"death knight|book scribe|open sky)\b",
+    re.I,
+)
+# Asking whether Little Nate can see the generated still. A bare "can you see"
+# without a picture noun stays ordinary chat.
+_SEE_PANEL_RE = re.compile(
+    r"(?:(?:can|could|do|did)\s+you\s+see|what\s+do\s+you\s+see|"
+    r"are\s+you\s+(?:able\s+to\s+see|looking\s+at)|look\s+at)"
+    r".{0,48}\b(?:pictures?|images?|panels?|scenes?|pixels?|generated)\b",
     re.I,
 )
 # Client is explicitly stepping away from the panel thread. Any hit here ends
@@ -892,16 +900,39 @@ def _user_panel_overlap(user_text: str, row: Any) -> int:
     return score
 
 
-def _best_named_panel(user_text: str, candidates) -> Any:
-    best = None
+def _character_word_hits(user_text: str, row: Any) -> int:
+    text = (user_text or "").lower()
+    words = re.findall(
+        r"[a-z]{4,}",
+        str((row or {}).get("character_manifest") or "").lower(),
+    )
+    return sum(1 for word in words if word in text)
+
+
+def _best_named_panel(user_text: str, candidates, preferred_id: str | None = None) -> Any:
+    scored: list[tuple[int, Any]] = []
     best_score = 0
     for cand in candidates or []:
         score = _user_panel_overlap(user_text, cand)
-        if score > best_score:
-            best, best_score = cand, score
-    if best is not None and best_score >= 1:
-        return best
-    return None
+        if score >= 1:
+            scored.append((score, cand))
+            if score > best_score:
+                best_score = score
+    tied = [cand for score, cand in scored if score == best_score]
+    if not tied or best_score < 1:
+        return None
+    if preferred_id:
+        want = str(preferred_id)
+        for cand in tied:
+            if str((cand or {}).get("panel_id") or "") == want:
+                return cand
+    best_hits = max(_character_word_hits(user_text, cand) for cand in tied)
+    tied_ids = {str((cand or {}).get("panel_id") or "") for cand in tied}
+    for cand in candidates or []:
+        pid = str((cand or {}).get("panel_id") or "")
+        if pid in tied_ids and _character_word_hits(user_text, cand) == best_hits:
+            return cand
+    return tied[0]
 
 
 async def _recent_journey_panels(db_pool, ids: list[str], limit: int = 12):
@@ -1008,6 +1039,9 @@ async def build_sse_panel_chat_context(
         if _PANEL_RELEASE_RE.search(user_text):
             return user_text, _release_context_block(), None
         followup = bool(_PANEL_FOLLOWUP_RE.search(user_text))
+        see_ask = bool(_SEE_PANEL_RE.search(user_text)) and not vault_file
+        if see_ask:
+            followup = True
         if not followup and _SHORT_PANEL_ACK_RE.match(user_text.strip()):
             followup = await _recent_panel_thread(db_pool, ids)
         if (
@@ -1015,7 +1049,7 @@ async def build_sse_panel_chat_context(
             and _VISUAL_FOLLOW_RE.search(user_text)
             and not vault_file
         ):
-            followup = await _recent_panel_thread(db_pool, ids)
+            followup = journey_open or await _recent_panel_thread(db_pool, ids)
         if not followup and _CHARACTER_FOLLOW_RE.search(user_text):
             in_thread = journey_open or await _recent_panel_thread(db_pool, ids)
             if in_thread:
@@ -1025,7 +1059,9 @@ async def build_sse_panel_chat_context(
             in_thread = journey_open or await _recent_panel_thread(db_pool, ids)
             if in_thread:
                 named = _best_named_panel(
-                    user_text, await _recent_journey_panels(db_pool, ids),
+                    user_text,
+                    await _recent_journey_panels(db_pool, ids),
+                    await _last_discussed_panel_id(db_pool, ids),
                 )
                 if named is not None:
                     followup = True
@@ -1059,7 +1095,8 @@ async def build_sse_panel_chat_context(
             stale_fallback = bool(row and row.get("is_stale"))
 
     cands = await _recent_journey_panels(db_pool, ids) if followup else []
-    named = _best_named_panel(user_text, cands) if followup else None
+    preferred_id = await _last_discussed_panel_id(db_pool, ids) if followup else None
+    named = _best_named_panel(user_text, cands, preferred_id) if followup else None
     if named is not None:
         named_score = _user_panel_overlap(user_text, named)
         current_score = _user_panel_overlap(user_text, row) if row else 0
