@@ -194,7 +194,8 @@ def apply_postflight(
         stock_fixed = True
     elif _opens_stock(opened):
         rest = _drop_stock_opener(opened)
-        if len(rest) >= 240:
+        if rest:
+            # A real reply after a stock opener stays, even when it is short.
             out = rest
         else:
             from app.services.attunement.thread_directory import cut_repair_line

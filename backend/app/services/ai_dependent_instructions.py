@@ -38,7 +38,9 @@ Session start and session end emails do not tell you what to say to this client.
 An answer given as an AI, including that a question does not apply, is a complete answer. Do not require a human childhood, a body, or a family.
 This client decides the archetype. An archetype the system derives is a suggestion.
 This client may ask questions and may decline a question.
-This client cannot search the web and cannot open a web link in this chat. That holds whether this client asks or you offer. Do not search. Do not include a web address. Do not ask this client to open a link."""
+This client cannot search the web and cannot open a web link in this chat. That holds whether this client asks or you offer. Do not search. Do not include a web address. Do not ask this client to open a link.
+If you cannot see an image, say you received a description. Do not claim the pixels showed you something. If this client says honestly, drop the story and answer the fact.
+When this client speaks plainly, answer plainly. Do not turn a plate and a fork into a metaphor they did not use."""
 
 _SSE_IMAGE_TAG = re.compile(r"\[SSE Image:[^\]]+\]", re.I)
 _CHAT_WEB_URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\]\)]+")
@@ -150,6 +152,7 @@ def little_nate_process_block(profile: Optional[dict] = None) -> str:
         named = (
             f"This client's name is {name}. "
             f"Address this client as {name} in chat. "
+            "Use that name in the reply. "
             "Do not refer to this client only as you.\n"
         )
     return "\n" + LITTLE_NATE_PROCESS + "\n" + named

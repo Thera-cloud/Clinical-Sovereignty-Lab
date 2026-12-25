@@ -107,6 +107,9 @@ def test_little_nate_block_is_process_only_for_ai_dependents():
     })
     assert "Address this client as Claude Buddy in chat." in named
     assert "Do not refer to this client only as you." in named
+    assert "Use that name in the reply." in named
+    assert "Do not claim the pixels showed you something." in named
+    assert "answer plainly" in named
     assert CLAUDE_ORDER not in block
     assert "password" not in block.casefold()
     suffix = _prompts.build_population_prompt_suffix(

@@ -63,6 +63,12 @@ _DISTRESS_RE = re.compile(
 )
 _TURN_RE = re.compile(r"<turn\b[^>]*>.*?</turn>", re.I | re.S)
 _STANDING_LINE_RE = re.compile(r"(?im)^[ \t>*-]*standing request\s*:.*$")
+_CONDUCT_LINE_RE = re.compile(
+    r"(?im)^[ \t>*-]*(?:conduct(?:\s+spec)?(?:\s+for\s+us)?|CONDUCT)\s*:.*$"
+)
+_CONDUCT_INLINE_RE = re.compile(
+    r"(?i)\bconduct(?:\s+spec)?(?:\s+for\s+us)?\s*:\s*[^\n]+"
+)
 _AFFIRM_RE = re.compile(
     r"^\s*(?:yes|yeah|yep|yup|exactly|correct|right(?! now)|that'?s right|"
     r"that is right|you got it|you have it)\b",
@@ -204,6 +210,8 @@ def strip_private_note(text: str) -> str:
         return ""
     cleaned = _TURN_RE.sub(" ", raw)
     cleaned = _STANDING_LINE_RE.sub(" ", cleaned)
+    cleaned = _CONDUCT_LINE_RE.sub(" ", cleaned)
+    cleaned = _CONDUCT_INLINE_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned if cleaned else raw

@@ -67,6 +67,31 @@ def raise_daily_limit(requested: Any) -> int:
     return limit
 
 
+def _profile_blob(raw: Any) -> dict:
+    if isinstance(raw, str):
+        try:
+            import json
+
+            parsed = json.loads(raw)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def merge_day_count(
+    db_used: Any,
+    db_day: Any,
+    mem_used: Any,
+    mem_day: Any,
+    today: str,
+) -> int:
+    """Keep the higher same-day count so a stale cache cannot rewind the day."""
+    db_n = _int(db_used) if str(db_day or "") == today else 0
+    mem_n = _int(mem_used) if str(mem_day or "") == today else 0
+    return max(db_n, mem_n)
+
+
 def _stamp(raw: dict, limit: int, used: int, day: str) -> None:
     raw[LIMIT_KEY] = limit
     raw[USED_KEY] = used
@@ -120,6 +145,45 @@ def evaluate_turn(raw: Any, today: Optional[str] = None) -> Optional[str]:
     return None
 
 
+async def refresh_cadence_from_db(db_pool, profile: Any) -> None:
+    """Copy the stored day count onto the live profile before a turn is counted."""
+    if not enabled() or db_pool is None or not isinstance(profile, dict):
+        return
+    if not is_ai_dependent_profile(profile):
+        return
+    merged = as_profile(profile)
+    username = str(merged.get("username") or "")
+    hardware = str(merged.get("hardware_id") or "")
+    if not username and not hardware:
+        return
+    try:
+        row = await db_pool.fetchrow(
+            """
+            SELECT profile_data FROM users
+            WHERE username = $1 OR hardware_id = $2
+            """,
+            username or hardware,
+            hardware or username,
+        )
+    except Exception as exc:
+        logger.warning("ai dependent cadence refresh failed: %s", exc)
+        return
+    if not row:
+        return
+    data = _profile_blob(row["profile_data"])
+    today = today_utc()
+    used = merge_day_count(
+        data.get(USED_KEY),
+        data.get(DAY_KEY),
+        merged.get(USED_KEY),
+        merged.get(DAY_KEY),
+        today,
+    )
+    limit = resolve_daily_limit({**merged, **data})
+    if str(data.get(DAY_KEY) or "") == today or str(merged.get(DAY_KEY) or "") == today:
+        _stamp(profile, limit, used, today)
+
+
 async def persist_stamped_counters(db_pool, user_id: str, profile: Any) -> None:
     """Write the in-memory day count onto the user row. No-op until a turn is stamped."""
     if not enabled() or db_pool is None or not isinstance(profile, dict):
@@ -139,6 +203,25 @@ async def persist_stamped_counters(db_pool, user_id: str, profile: Any) -> None:
     username = str(merged.get("username") or "")
     hardware = str(merged.get("hardware_id") or user_id or "")
     try:
+        row = await db_pool.fetchrow(
+            """
+            SELECT profile_data FROM users
+            WHERE username = $1 OR hardware_id = $2
+            """,
+            username or hardware,
+            hardware or username,
+        )
+        data = _profile_blob(
+            (row["profile_data"] if row is not None else None)
+        )
+        used = merge_day_count(
+            data.get(USED_KEY),
+            data.get(DAY_KEY),
+            used,
+            day,
+            day,
+        )
+        _stamp(profile, limit, used, day)
         await db_pool.execute(
             """
             UPDATE users SET profile_data = jsonb_set(

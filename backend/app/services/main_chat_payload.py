@@ -480,6 +480,14 @@ def assemble_stride_prompt(
     candidate = clean_standing_text(extract_standing_candidate(user_text), 240)
     pin = (standing_request or "").strip()[:500]
     pending = (standing_pending or "").strip()
+    if pin and not standing_confirmed:
+        usable = clean_standing_text(extract_standing_candidate(pin), 240)
+        if not usable:
+            from app.services.main_chat_conduct import classify
+
+            usable = classify(pin)[1]
+        if not usable:
+            pin = ""
     if pin and standing_confirmed and candidate and candidate != pin and not pending:
         pending = candidate
     pin_line = render_conduct(
@@ -870,7 +878,11 @@ async def maybe_apply_stride(
         safety_suffix=safety_suffix or "",
         ios_mode=bool(ios_mode),
         has_vision=bool(has_vision),
-        standing_request=state.get("standing_request") or "",
+        standing_request=(
+            (state.get("standing_request") or "")
+            if (not _ai_chat or state.get("confirmed"))
+            else ""
+        ),
         standing_confirmed=bool(state.get("confirmed")),
         theraworld_setting=bool(state.get("theraworld_in_chat")),
         standing_pending=state.get("pending_request") or "",

@@ -212,6 +212,19 @@ def test_compose_blend_is_one_voice_not_three_asks():
     text = eg.compose_blend(s)
     assert "Lisa" in text and "Coffee" in text
     assert "argument with John" in text
+    vault = eg.EntrySignals(
+        username="claude",
+        display_name="Claude Buddy",
+        day_part="evening",
+        last_topic="[Vault:[SSE Image:https://example.r2.cloudflarestorage.com/nate-vault/sse/journey/x]]",
+        phase="thrive",
+    )
+    vault_text = eg.compose_blend(vault)
+    assert "Vault:" not in vault_text
+    assert "SSE Image" not in vault_text
+    assert "r2.cloudflarestorage.com" not in vault_text
+    assert eg._spoken_topic(vault.last_topic) == ""
+    assert eg._spoken_topic("the plate and the fork stayed on the table after supper")
     assert text.count("Good morning") == 1
     assert "1)" not in text and "2)" not in text
     g = eg.EntryGreeting(

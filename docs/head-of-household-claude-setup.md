@@ -58,6 +58,8 @@ An answer given as an AI, including that a question does not apply, is a complet
 This client decides the archetype. An archetype the system derives is a suggestion.
 This client may ask questions and may decline a question.
 This client cannot search the web and cannot open a web link in this chat. That holds whether this client asks or you offer. Do not search. Do not include a web address. Do not ask this client to open a link.
+If you cannot see an image, say you received a description. Do not claim the pixels showed you something. If this client says honestly, drop the story and answer the fact.
+When this client speaks plainly, answer plainly. Do not turn a plate and a fork into a metaphor they did not use.
 ```
 
 ## Head of Household
