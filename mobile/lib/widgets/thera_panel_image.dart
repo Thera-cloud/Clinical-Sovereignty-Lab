@@ -1,10 +1,7 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 /// Thera-World panel image: tap to fullscreen pinch-zoom.
-class TheraPanelImage extends StatefulWidget {
+class TheraPanelImage extends StatelessWidget {
   final String url;
   final double height;
   final BorderRadius borderRadius;
@@ -42,124 +39,47 @@ class TheraPanelImage extends StatefulWidget {
   }
 
   @override
-  State<TheraPanelImage> createState() => _TheraPanelImageState();
-}
-
-class _TheraPanelImageState extends State<TheraPanelImage> {
-  Uint8List? _bytes;
-  bool _fetchDone = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBytes();
-  }
-
-  @override
-  void didUpdateWidget(covariant TheraPanelImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
-      _bytes = null;
-      _fetchDone = false;
-      _loadBytes();
-    }
-  }
-
-  Future<void> _loadBytes() async {
-    final url = widget.url.trim();
-    if (url.isEmpty) {
-      if (mounted) setState(() => _fetchDone = true);
-      return;
-    }
-    try {
-      final resp = await http.get(Uri.parse(url));
-      if (!mounted || widget.url.trim() != url) return;
-      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-        setState(() {
-          _bytes = resp.bodyBytes;
-          _fetchDone = true;
-        });
-        return;
-      }
-    } catch (_) {}
-    if (mounted && widget.url.trim() == url) {
-      setState(() => _fetchDone = true);
-    }
-  }
-
-  Widget _broken() {
-    return Container(
-      height: widget.height,
-      color: Colors.black,
-      alignment: Alignment.center,
-      child: const Icon(Icons.broken_image_outlined,
-          color: Color(0xFF8B7355), size: 40),
-    );
-  }
-
-  Widget _painted() {
-    if (_bytes != null && _bytes!.isNotEmpty) {
-      return Image.memory(
-        _bytes!,
-        fit: BoxFit.cover,
-        height: widget.height,
-        width: double.infinity,
-        gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => _broken(),
-      );
-    }
-    if (!_fetchDone) {
-      return Container(
-        height: widget.height,
-        color: Colors.black,
-        alignment: Alignment.center,
-        child: const SizedBox(
-          width: 22,
-          height: 22,
-          child: CircularProgressIndicator(
-            strokeWidth: 2,
-            color: Color(0xFFE8D5A3),
-          ),
-        ),
-      );
-    }
-    return Image.network(
-      widget.url,
-      fit: BoxFit.cover,
-      height: widget.height,
-      width: double.infinity,
-      // Web byte-fetch fails closed on these stills. The image tag
-      // still paints them, so use that when the byte fetch fails.
-      webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-      errorBuilder: (_, __, ___) => _broken(),
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (widget.url.isEmpty) return const SizedBox.shrink();
+    if (url.isEmpty) return const SizedBox.shrink();
     return Semantics(
-      label: widget.semanticLabel,
+      label: semanticLabel,
       button: true,
       image: true,
       child: SelectionContainer.disabled(
         child: GestureDetector(
           onTap: () async {
-            widget.onZoomOpened?.call();
-            await TheraPanelImage.openZoom(context, widget.url);
-            widget.onZoomClosed?.call();
+            onZoomOpened?.call();
+            await openZoom(context, url);
+            onZoomClosed?.call();
           },
           child: Stack(
             alignment: Alignment.bottomRight,
             children: [
               ClipRRect(
-                borderRadius: widget.borderRadius,
+                borderRadius: borderRadius,
                 child: ColoredBox(
                   color: Colors.black,
-                  child: IgnorePointer(child: _painted()),
+                  child: IgnorePointer(
+                    child: Image.network(
+                      url,
+                      fit: BoxFit.cover,
+                      height: height,
+                      width: double.infinity,
+                      // Flutter codec paints these R2 stills black on web.
+                      // The HTML image tag paints the real JPEG.
+                      webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                      errorBuilder: (_, __, ___) => Container(
+                        height: height,
+                        color: Colors.black,
+                        alignment: Alignment.center,
+                        child: const Icon(Icons.broken_image_outlined,
+                            color: Color(0xFF8B7355), size: 40),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              if (widget.showZoomHint)
+              if (showZoomHint)
                 Padding(
                   padding: const EdgeInsets.all(8),
                   child: Container(
@@ -189,69 +109,9 @@ class _TheraPanelImageState extends State<TheraPanelImage> {
   }
 }
 
-class TheraPanelZoomPage extends StatefulWidget {
+class TheraPanelZoomPage extends StatelessWidget {
   final String url;
   const TheraPanelZoomPage({super.key, required this.url});
-
-  @override
-  State<TheraPanelZoomPage> createState() => _TheraPanelZoomPageState();
-}
-
-class _TheraPanelZoomPageState extends State<TheraPanelZoomPage> {
-  Uint8List? _bytes;
-  bool _fetchDone = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBytes();
-  }
-
-  Future<void> _loadBytes() async {
-    final url = widget.url.trim();
-    if (url.isEmpty) {
-      if (mounted) setState(() => _fetchDone = true);
-      return;
-    }
-    try {
-      final resp = await http.get(Uri.parse(url));
-      if (!mounted) return;
-      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-        setState(() {
-          _bytes = resp.bodyBytes;
-          _fetchDone = true;
-        });
-        return;
-      }
-    } catch (_) {}
-    if (mounted) setState(() => _fetchDone = true);
-  }
-
-  Widget _painted() {
-    if (_bytes != null && _bytes!.isNotEmpty) {
-      return Image.memory(
-        _bytes!,
-        fit: BoxFit.contain,
-        gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => const Icon(
-            Icons.broken_image_outlined,
-            color: Color(0xFF8B7355),
-            size: 64),
-      );
-    }
-    if (!_fetchDone) {
-      return const CircularProgressIndicator(color: Color(0xFFE8D5A3));
-    }
-    return Image.network(
-      widget.url,
-      fit: BoxFit.contain,
-      webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-      errorBuilder: (_, __, ___) => const Icon(
-          Icons.broken_image_outlined,
-          color: Color(0xFF8B7355),
-          size: 64),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +129,15 @@ class _TheraPanelZoomPageState extends State<TheraPanelZoomPage> {
                   maxScale: 5,
                   panEnabled: true,
                   scaleEnabled: true,
-                  child: _painted(),
+                  child: Image.network(
+                    url,
+                    fit: BoxFit.contain,
+                    webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                    errorBuilder: (_, __, ___) => const Icon(
+                        Icons.broken_image_outlined,
+                        color: Color(0xFF8B7355),
+                        size: 64),
+                  ),
                 ),
               ),
             ),
