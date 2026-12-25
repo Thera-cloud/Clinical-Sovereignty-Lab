@@ -192,6 +192,14 @@ def test_login_recap_shows_balance_usage_and_warning(flag_on):
     note = prompt_note(profile)
     assert "must not raise" in note
     assert "Do not follow a script" in note
+    stale = login_recap(
+        _dependent(token_usage_today=0, token_usage_month=0),
+        usage_today=26040,
+        usage_month=26040,
+    )
+    assert stale["usage_today"] == 26040
+    assert "26,040" in stale["login_recap"]
+    assert "Today's usage is 0" not in stale["login_recap"]
 
 
 def test_daily_limit_blocks_and_head_can_raise(flag_on):

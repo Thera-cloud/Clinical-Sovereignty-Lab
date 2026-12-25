@@ -463,7 +463,8 @@ def test_standing_request_confirm_flow():
     line = _build(
         standing_request=held, standing_confirmed=True, standing_pending=state["pending_request"],
     )[0]
-    assert "Perform the spec" in line and "may be changing it" in line
+    assert "Perform what they asked" in line and "may be changing it" in line
+    assert "conduct spec" not in line.lower()
     assert advance_standing_state(uid, "no", state) is True
     assert state["pending_request"] == "" and state["standing_request"] == held
     fresh = {"standing_request": "", "confirmed": False, "pending_request": ""}
@@ -471,7 +472,7 @@ def test_standing_request_confirm_flow():
     assert advance_standing_state(uid, "no, not that", fresh) is True
     assert fresh["standing_request"] == ""
     earlier = _build(standing_request="stay on one thread", standing_confirmed=False)[0]
-    assert "not confirmed yet" in earlier and "Perform the spec" not in earlier
+    assert "not confirmed yet" in earlier and "Perform what they asked" not in earlier
 
 
 def test_disclosures_and_injections_are_not_standing_requests():

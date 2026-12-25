@@ -573,6 +573,7 @@ class VaultOperations:
         return {
             "total_items": total_items,
             "total_size_bytes": total_size,
+            "size_unknown": bool(total_items and not total_size),
             "storage_limit_bytes": storage_limit,
             "usage_percent": round(usage_percent, 2),
             "folder_count": folder_count,

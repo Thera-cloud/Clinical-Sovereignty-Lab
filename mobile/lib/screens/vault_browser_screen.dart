@@ -718,7 +718,9 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
 
   Widget _buildStatsBar() {
     final totalBytes = _stats?['total_size_bytes'] ?? 0;
-    final limitBytes = _stats?['limit_bytes'] ?? (5 * 1024 * 1024 * 1024); // 5 GB default
+    final limitBytes = _stats?['storage_limit_bytes'] ?? _stats?['limit_bytes'] ?? (5 * 1024 * 1024 * 1024); // 5 GB default
+    final sizeUnknown = _stats?['size_unknown'] == true;
+    final itemCount = _stats?['total_items'] ?? 0;
     final pct = limitBytes > 0 ? (totalBytes / limitBytes).clamp(0.0, 1.0) : 0.0;
 
     return Container(
@@ -734,7 +736,9 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '${_formatBytes(totalBytes)} / ${_formatBytes(limitBytes)}',
+                sizeUnknown
+                    ? '$itemCount files'
+                    : '${_formatBytes(totalBytes)} / ${_formatBytes(limitBytes)}',
                 style: const TextStyle(
                   color: _VaultDesign.textSecondary,
                   fontSize: 12,
@@ -742,7 +746,7 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
                 ),
               ),
               Text(
-                '${(pct * 100).toInt()}%',
+                sizeUnknown ? '' : '${(pct * 100).toInt()}%',
                 style: const TextStyle(
                   color: _VaultDesign.gold,
                   fontSize: 12,
@@ -1088,6 +1092,7 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
     }
     showModalBottomSheet(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       backgroundColor: _VaultDesign.bgChamber,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
@@ -1168,6 +1173,8 @@ class _VaultBrowserScreenState extends State<VaultBrowserScreen> {
   }
 
   Future<void> _toggleStar(Map<String, dynamic> item) async {
+    final ct = (item['content_type'] ?? '').toString();
+    if (ct == 'sse_panel' || ct == 'sse_archetype') return;
     final id = item['id']?.toString();
     if (id == null) return;
     try {
@@ -1251,6 +1258,14 @@ class _VaultItemCard extends StatelessWidget {
                 else
                   Icon(isImage ? Icons.image : Icons.description, color: _VaultDesign.gold, size: 32),
                 const Spacer(),
+                if (ct.startsWith('sse_'))
+                  GestureDetector(
+                    onTap: onTap,
+                    child: const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Text('Open', style: TextStyle(color: _VaultDesign.gold, fontSize: 11)),
+                    ),
+                  ),
                 GestureDetector(
                   onTap: onStar,
                   child: Icon(
@@ -1385,12 +1400,22 @@ class _VaultItemTile extends StatelessWidget {
           ),
         ],
       ),
-      trailing: GestureDetector(
-        onTap: onStar,
-        child: Icon(
-          starred ? Icons.star : Icons.star_border,
-          color: starred ? _VaultDesign.gold : _VaultDesign.textSecondary,
-        ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (ct.startsWith('sse_'))
+            TextButton(
+              onPressed: onTap,
+              child: const Text('Open', style: TextStyle(color: _VaultDesign.gold, fontSize: 12)),
+            ),
+          GestureDetector(
+            onTap: onStar,
+            child: Icon(
+              starred ? Icons.star : Icons.star_border,
+              color: starred ? _VaultDesign.gold : _VaultDesign.textSecondary,
+            ),
+          ),
+        ],
       ),
       onTap: onTap,
     );

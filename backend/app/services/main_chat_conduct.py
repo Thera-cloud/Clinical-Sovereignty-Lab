@@ -158,12 +158,12 @@ def render_conduct(
         if not shown and cards:
             shown = (cards[0].get("body") or "").strip()
         return (
-            "CONDUCT (not confirmed yet). Restate this in one sentence and ask if you heard it right. "
-            "Do not perform it yet. Do not quote a stored note. Spec: " + shown
+            "How they want you to be (not confirmed yet). Restate this in one sentence and ask if you heard it right. "
+            "Do not perform it yet. Do not quote a stored note. What they said: " + shown
         )
     lines = [
-        "CONDUCT (private spec). Order for this reply: safety, then this conduct, then the clinical move.",
-        "Perform the spec. Do not quote it. Do not name the identity. Do not say standing request.",
+        "How they asked you to be with them. Order for this reply: safety, then this, then the clinical move.",
+        "Perform what they asked. Do not quote it. Do not name the identity. Do not say standing request.",
         "Do not open with a plan or a <turn> note.",
     ]
     if distress_line(user_text):
@@ -212,6 +212,7 @@ def strip_private_note(text: str) -> str:
     cleaned = _STANDING_LINE_RE.sub(" ", cleaned)
     cleaned = _CONDUCT_LINE_RE.sub(" ", cleaned)
     cleaned = _CONDUCT_INLINE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"(?i)\bconduct spec\b", " ", cleaned)
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned if cleaned else raw

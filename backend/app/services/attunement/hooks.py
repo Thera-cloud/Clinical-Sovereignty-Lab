@@ -198,9 +198,10 @@ def apply_postflight(
             # A real reply after a stock opener stays, even when it is short.
             out = rest
         else:
-            from app.services.attunement.thread_directory import cut_repair_line
+            # A stock stall is not a dropped reply. Stay with the line just sent.
+            from app.services.attunement.turn_contract import witnessing_fallback
 
-            out = cut_repair_line(uid)
+            out = witnessing_fallback(user_text)
         stock_fixed = True
     if ev["collapsed"] and not already_streamed and not stock_fixed:
         out = ev["reply"]

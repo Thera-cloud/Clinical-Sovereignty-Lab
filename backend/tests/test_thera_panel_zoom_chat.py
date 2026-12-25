@@ -42,6 +42,9 @@ def test_chat_restores_scroll_after_panel_zoom():
     assert "theraGoDeeperAsk(" in vault
     assert vault.count("WebHtmlElementStrategy.prefer") == 2
     assert "WebHtmlElementStrategy.fallback" not in vault
+    assert "IgnorePointer" in vault
+    assert "useRootNavigator: true" in vault
+    assert "Open" in vault
     preview = (REPO / "mobile/lib/widgets/vault_preview_window.dart").read_text()
     assert "WebHtmlElementStrategy.prefer" in preview
     widget = (REPO / "mobile/lib/widgets/thera_panel_image.dart").read_text()
