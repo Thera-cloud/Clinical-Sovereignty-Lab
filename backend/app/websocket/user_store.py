@@ -388,7 +388,11 @@ class UserStore:
                         -- QUANTUM-CRYSTAL-ARCH: merge sensitive_bridge so existing PG wins on
                         -- overlapping keys (coach REST e.g. framework_preferences / crystal graph
                         -- opt-in); bridge-only keys under sensitive_bridge are preserved.
-                        profile_data = (
+                        -- JSON token_balance follows the column. Chat deducts the
+                        -- column; preserving the old JSON left recap and other
+                        -- readers on a stale 500000 after the pool had spent.
+                        profile_data = jsonb_set(
+                            (
                             SELECT jsonb_set(
                                 b.m,
                                 '{sensitive_bridge}',
@@ -464,6 +468,17 @@ class UserStore:
                                         '{}'::jsonb
                                     ) AS m
                             ) AS b
+                            ),
+                            '{token_balance}',
+                            to_jsonb(
+                                CASE
+                                    WHEN COALESCE(users.token_balance, 0) = 0
+                                         AND COALESCE(EXCLUDED.token_balance, 0) > 0
+                                    THEN EXCLUDED.token_balance
+                                    ELSE COALESCE(users.token_balance, EXCLUDED.token_balance, 0)
+                                END
+                            ),
+                            true
                         ),
                         guardian_id = COALESCE(EXCLUDED.guardian_id, users.guardian_id),
                         linked_by = COALESCE(EXCLUDED.linked_by, users.linked_by),
