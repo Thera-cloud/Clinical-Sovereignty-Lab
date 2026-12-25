@@ -17,6 +17,21 @@ _PANEL_ID_IN_HISTORY_RE = re.compile(
     r"story panel image id:([a-fA-F0-9\-]{36})",
     re.I,
 )
+_SSE_PANEL_ID_IN_HISTORY_RE = re.compile(
+    r"\[SSE Panel:([a-fA-F0-9\-]{36})\]",
+    re.I,
+)
+_PANEL_TOKEN_RE = re.compile(r"[a-z]{4,}")
+_PANEL_TOKEN_STOP = frozenset({
+    "that", "this", "with", "have", "from", "they", "them", "what", "when",
+    "your", "just", "like", "about", "would", "could", "should", "there",
+    "their", "been", "were", "said", "says", "will", "than", "then", "into",
+    "over", "only", "also", "very", "more", "some", "such", "here", "does",
+    "didn", "dont", "isnt", "picture", "pictures", "figure", "figures",
+    "scene", "panel", "image", "images", "story", "journey", "looking",
+    "look", "looks", "thing", "things", "something", "really", "because",
+})
+_BIOME_STOP = frozenset({"dark", "open", "pale", "deep", "high"})
 _SCENE_HOOK_RE = re.compile(r"Scene:\s*(.{20,280})", re.I)
 _PANEL_FOLLOWUP_RE = re.compile(
     r"(?:focus topics?|three topics|3 topics|got cut off|cut off|"
@@ -762,7 +777,12 @@ def _thread_state_from_rows(rows) -> bool:
             continue
         if _PANEL_RELEASE_RE.search(text):
             return False
-        if "Sovereign Journey story panel" in text or _PANEL_FOLLOWUP_RE.search(text):
+        if (
+            "Sovereign Journey story panel" in text
+            or _PANEL_FOLLOWUP_RE.search(text)
+            or _SSE_PANEL_REF_RE.search(text)
+            or _SSE_IMAGE_RE.search(text)
+        ):
             return True
     return False
 
@@ -830,9 +850,57 @@ async def _last_discussed_panel_id(db_pool, ids: list[str]) -> str | None:
     except Exception:
         return None
     for r in rows or []:
-        m = _PANEL_ID_IN_HISTORY_RE.search(r.get("user_text") or "")
+        text = r.get("user_text") or ""
+        m = _PANEL_ID_IN_HISTORY_RE.search(text) or _SSE_PANEL_ID_IN_HISTORY_RE.search(text)
         if m:
             return m.group(1)
+    return None
+
+
+def _panel_match_blob(row: Any) -> str:
+    if not row:
+        return ""
+    biome = str(row.get("biome") or "").replace("_", " ")
+    char = str(row.get("character_manifest") or "")
+    narr = str(row.get("narrative_text") or "")
+    return f"{biome} {char} {narr}"
+
+
+def _panel_tokens(row: Any) -> set[str]:
+    return {
+        w for w in _PANEL_TOKEN_RE.findall(_panel_match_blob(row).lower())
+        if w not in _PANEL_TOKEN_STOP
+    }
+
+
+def _user_panel_overlap(user_text: str, row: Any) -> int:
+    user = {
+        w for w in _PANEL_TOKEN_RE.findall((user_text or "").lower())
+        if w not in _PANEL_TOKEN_STOP
+    }
+    score = len(user & _panel_tokens(row))
+    biome_words = [
+        w for w in str((row or {}).get("biome") or "").replace("_", " ").lower().split()
+        if len(w) >= 5 and w not in _BIOME_STOP
+    ]
+    text = (user_text or "").lower()
+    if biome_words and any(w in text for w in biome_words):
+        score += 2
+    char = str((row or {}).get("character_manifest") or "").strip().lower()
+    if char and len(char) >= 4 and char in text:
+        score += 2
+    return score
+
+
+def _best_named_panel(user_text: str, candidates) -> Any:
+    best = None
+    best_score = 0
+    for cand in candidates or []:
+        score = _user_panel_overlap(user_text, cand)
+        if score > best_score:
+            best, best_score = cand, score
+    if best is not None and best_score >= 1:
+        return best
     return None
 
 
@@ -953,6 +1021,14 @@ async def build_sse_panel_chat_context(
             if in_thread:
                 followup = True
                 character_only = True
+        if not followup and not vault_file:
+            in_thread = journey_open or await _recent_panel_thread(db_pool, ids)
+            if in_thread:
+                named = _best_named_panel(
+                    user_text, await _recent_journey_panels(db_pool, ids),
+                )
+                if named is not None:
+                    followup = True
         if not followup:
             return user_text, "", None
 
@@ -982,10 +1058,23 @@ async def build_sse_panel_chat_context(
             row = await _latest_journey_panel_row(db_pool, ids)
             stale_fallback = bool(row and row.get("is_stale"))
 
+    cands = await _recent_journey_panels(db_pool, ids) if followup else []
+    named = _best_named_panel(user_text, cands) if followup else None
+    if named is not None:
+        named_score = _user_panel_overlap(user_text, named)
+        current_score = _user_panel_overlap(user_text, row) if row else 0
+        if named_score > current_score:
+            row = dict(named) if not isinstance(named, dict) else dict(named)
+            refreshed = _refresh_r2_presigned(row.get("r2_url"))
+            if refreshed:
+                row["r2_url"] = refreshed
+            stale_fallback = False
+
     scene_m = _SCENE_HOOK_RE.search(user_text or "")
     scene_clip = (scene_m.group(1) if scene_m else "").strip()
     if scene_clip:
-        cands = await _recent_journey_panels(db_pool, ids)
+        if not cands:
+            cands = await _recent_journey_panels(db_pool, ids)
         picked = _prefer_scene_matched_row(row, scene_clip, cands)
         if picked is not row:
             row, stale_fallback = picked, False

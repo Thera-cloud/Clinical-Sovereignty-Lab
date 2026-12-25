@@ -117,6 +117,13 @@ async def test_last_discussed_panel_id_bounded_to_current_thread_window():
     assert "SELECT user_text" in pool.sql and "ai_text" not in pool.sql
 
 
+@pytest.mark.asyncio
+async def test_last_discussed_panel_id_reads_sse_panel_tag():
+    pid = "0f3b2d9a-1c4e-4b7a-9d2f-6a8c1e5b7d30"
+    pool = _Pool([{"user_text": f"[SSE Image:https://cdn.example/p.jpg][SSE Panel:{pid}] go deeper"}])
+    assert await spc._last_discussed_panel_id(pool, ["u"]) == pid
+
+
 # ── build_sse_panel_chat_context routing ──────────────────────────────────────
 
 NOW = datetime.now(timezone.utc)
@@ -220,3 +227,145 @@ async def test_followup_prefers_todays_delivery_panel(monkeypatch):
     assert "an old scene" not in ctx
     assert "[SSE PANEL STALE]" not in ctx
     assert "Continue THIS scene" in ctx
+
+
+COLISEUM_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+FOREST_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+
+
+def _coliseum_row():
+    return {
+        "panel_id": COLISEUM_ID,
+        "panel_type": "journey",
+        "r2_url": "mock://coliseum.jpg",
+        "narrative_text": (
+            "You step onto the pale raked sand. The Exiled Heir waits. "
+            "The Silent Oracle stands in deep blue."
+        ),
+        "biome": "coliseum_of_ascendance",
+        "character_manifest": "Exiled Heir",
+        "panel_tone": "solemn",
+        "crystal_domains_used": None,
+        "generated_at": NOW - timedelta(hours=2),
+        "panel_metadata": None,
+        "region": "origin",
+    }
+
+
+def _forest_row():
+    return {
+        "panel_id": FOREST_ID,
+        "panel_type": "journey",
+        "r2_url": "mock://forest.jpg",
+        "narrative_text": (
+            "You arrive at the fog-shrouded fork in the dark forest, "
+            "lantern light on the moss."
+        ),
+        "biome": "dark_forest",
+        "character_manifest": "Reflection",
+        "panel_tone": "hushed",
+        "crystal_domains_used": None,
+        "generated_at": NOW - timedelta(days=1),
+        "panel_metadata": None,
+        "region": "origin",
+    }
+
+
+class _NamedPanelPool:
+    def __init__(self):
+        self.history_rows = [{
+            "user_text": (
+                "(asking about my Sovereign Journey story panel image "
+                f"id:{COLISEUM_ID}) go deeper"
+            ),
+        }]
+        self.panels = {
+            COLISEUM_ID: _coliseum_row(),
+            FOREST_ID: _forest_row(),
+        }
+
+    async def fetch(self, sql, *args):
+        if "FROM conversation_history" in sql:
+            return self.history_rows
+        if "FROM sse_panel_log" in sql:
+            return [_coliseum_row(), _forest_row()]
+        return []
+
+    async def fetchrow(self, sql, *args):
+        if "FROM sse_panel_log" in sql and "panel_id = $1::uuid" in sql:
+            return self.panels.get(str(args[0]))
+        if "FROM sse_delivery_generation_log" in sql:
+            return None
+        if "FROM sse_panel_log" in sql:
+            return _coliseum_row()
+        return None
+
+    async def fetchval(self, sql, *args):
+        return None
+
+
+def test_thread_state_true_on_raw_sse_panel_tag():
+    rows = [{"user_text": f"[SSE Panel:{COLISEUM_ID}] I want to go deeper"}]
+    assert spc._thread_state_from_rows(rows) is True
+
+
+@pytest.mark.asyncio
+async def test_forest_followup_attaches_forest_pixels_not_last_coliseum(monkeypatch):
+    async def _no_evidence(*a, **k):
+        return {"chat": "", "crystals": "", "cycles": "", "reply_therapy": ""}
+
+    async def _fake_fetch(url):
+        if "forest" in (url or ""):
+            return "data:image/jpeg;base64,forestpix"
+        if "coliseum" in (url or ""):
+            return "data:image/jpeg;base64,coliseumpix"
+        return None
+
+    monkeypatch.setattr(spc, "_gather_therapeutic_evidence", _no_evidence)
+    monkeypatch.setattr(spc, "_r2_url_to_data_url", _fake_fetch)
+    pool = _NamedPanelPool()
+    _, ctx, img = await spc.build_sse_panel_chat_context(
+        pool, PROFILE,
+        "In the dark forest picture there's a figure holding an open hand.",
+    )
+    assert "dark forest" in ctx.lower()
+    assert "pale raked sand" not in ctx
+    assert img == "data:image/jpeg;base64,forestpix"
+    assert "attached as pixels" in ctx
+
+
+@pytest.mark.asyncio
+async def test_oracle_followup_reattaches_coliseum_pixels(monkeypatch):
+    async def _no_evidence(*a, **k):
+        return {"chat": "", "crystals": "", "cycles": "", "reply_therapy": ""}
+
+    async def _fake_fetch(url):
+        if "coliseum" in (url or ""):
+            return "data:image/jpeg;base64,coliseumpix"
+        if "forest" in (url or ""):
+            return "data:image/jpeg;base64,forestpix"
+        return None
+
+    monkeypatch.setattr(spc, "_gather_therapeutic_evidence", _no_evidence)
+    monkeypatch.setattr(spc, "_r2_url_to_data_url", _fake_fetch)
+    pool = _NamedPanelPool()
+    _, ctx, img = await spc.build_sse_panel_chat_context(
+        pool, PROFILE,
+        "You've got the Oracle sitting in the white chair, and it can't be both.",
+    )
+    assert "Silent Oracle" in ctx
+    assert img == "data:image/jpeg;base64,coliseumpix"
+    assert "VISION" not in ctx or "attached as pixels" in ctx
+
+
+@pytest.mark.asyncio
+async def test_hard_day_during_panel_thread_does_not_attach_pixels(monkeypatch):
+    async def _no_evidence(*a, **k):
+        return {"chat": "", "crystals": "", "cycles": "", "reply_therapy": ""}
+    monkeypatch.setattr(spc, "_gather_therapeutic_evidence", _no_evidence)
+    pool = _NamedPanelPool()
+    _, ctx, img = await spc.build_sse_panel_chat_context(
+        pool, PROFILE, "I had a hard day",
+    )
+    assert ctx == ""
+    assert img is None

@@ -6988,19 +6988,22 @@ class _NeuralInterfaceV2State extends State<NeuralInterfaceV2>
                         ),
                       ),
                       const SizedBox(height: 6),
-                      TheraPanelImage(
-                        url: url,
-                        height: 220,
-                        onZoomOpened: () {
-                          if (!mounted) return;
-                          setState(() {
-                            _isTextSelected = false;
-                            _chatSelectionEpoch++;
-                            _chatSelectionIgnoreUntilMs =
-                                DateTime.now().millisecondsSinceEpoch + 1500;
-                          });
-                        },
-                        onZoomClosed: _restoreChatScrollAfterOverlay,
+                      ColoredBox(
+                        color: Colors.black,
+                        child: TheraPanelImage(
+                          url: url,
+                          height: 220,
+                          onZoomOpened: () {
+                            if (!mounted) return;
+                            setState(() {
+                              _isTextSelected = false;
+                              _chatSelectionEpoch++;
+                              _chatSelectionIgnoreUntilMs =
+                                  DateTime.now().millisecondsSinceEpoch + 1500;
+                            });
+                          },
+                          onZoomClosed: _restoreChatScrollAfterOverlay,
+                        ),
                       ),
                       if (pid.isNotEmpty)
                         Align(

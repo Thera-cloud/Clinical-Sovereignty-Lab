@@ -12,6 +12,9 @@ def test_zoom_uses_root_navigator_and_disables_selection():
     assert "onZoomClosed" in widget
     assert "onZoomOpened" in widget
     assert widget.count("WebHtmlElementStrategy.fallback") == 2
+    assert "Image.memory" in widget
+    assert "http.get" in widget
+    assert "ColoredBox" in widget
 
 
 def test_chat_restores_scroll_after_panel_zoom():
@@ -22,6 +25,7 @@ def test_chat_restores_scroll_after_panel_zoom():
     assert "_chatSelectionIgnoreUntilMs" in src
     assert "ValueKey('chat-select-$_chatSelectionEpoch')" in src
     assert "[THERA_PANEL_IMG]|" in src
+    assert "ColoredBox" in src
     assert "go deeper with you on this panel" in src
     ask = (REPO / "mobile/lib/widgets/thera_go_deeper_ask.dart").read_text()
     assert "theraGoDeeperAsk" in ask
