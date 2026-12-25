@@ -38,7 +38,6 @@ import 'widgets/calendar_views.dart';
 import 'services/ai_session_end.dart';
 import 'services/device_shield.dart';
 import 'services/html_signin_handoff.dart';
-import 'services/persisted_session.dart';
 import 'services/nevedal_flutter.dart';
 import 'config/app_config.dart';
 import 'utils/session_calendar_links.dart';
@@ -1206,21 +1205,6 @@ class HardwareIdentity {
       debugLog(">>> [IDENTITY] Session Secured in Vault.");
     } catch (e) {
       debugLog("!!! [IDENTITY] Write Error: $e");
-    }
-  }
-
-  /// Reload restore. Skips the biometric prompt so a refresh stays signed in.
-  Future<Map<String, dynamic>?> recoverPersistedSession({String? portalMode}) async {
-    try {
-      return decodePersistedClientSession(
-        token: await _storage.read(key: 'session_token'),
-        username: await _storage.read(key: 'session_user'),
-        profileRaw: await _storage.read(key: 'user_profile'),
-        portalMode: portalMode,
-      );
-    } catch (e) {
-      debugLog("!!! [IDENTITY] Persisted session read failed: $e");
-      return null;
     }
   }
 
@@ -6960,22 +6944,14 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
     _connectToBridge();
     _checkBiometricLogin();
     _checkWidgetLaunch();
-    var htmlHandoffPending = false;
     if (kIsWeb) {
       final handoff = takeHtmlSignInHandoff();
       if (handoff != null) {
-        htmlHandoffPending = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           _applyHtmlSignIn(handoff);
         });
       }
-    }
-    if (!htmlHandoffPending && !widget.registrationSuccess) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _restorePersistedClientSession();
-      });
     }
     if (widget.registrationSuccess) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -6987,12 +6963,6 @@ class _LobbyScreenState extends State<LobbyScreen> with TickerProviderStateMixin
         ));
       });
     }
-  }
-
-  Future<void> _restorePersistedClientSession() async {
-    final restored = await _identity.recoverPersistedSession(portalMode: portalMode);
-    if (!mounted || restored == null) return;
-    _applyHtmlSignIn(restored);
   }
 
   void _applyHtmlSignIn(Map<String, dynamic> handoff) {

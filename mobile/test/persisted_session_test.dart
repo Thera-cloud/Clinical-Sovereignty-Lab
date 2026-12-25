@@ -2,7 +2,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:little_nate/services/persisted_session.dart';
 
 void main() {
-  test('restores a CLIENT session with the stored token', () {
+  test('lobby open does not restore a stored client session', () {
+    expect(shouldRestoreClientSessionOnLobbyOpen(), isFalse);
+  });
+
+  test('decodes a CLIENT session with the stored token', () {
     final restored = decodePersistedClientSession(
       token: 'tok_abc',
       username: 'claude',

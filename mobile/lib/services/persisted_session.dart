@@ -1,6 +1,10 @@
 import 'dart:convert';
 
-/// Decode a stored client session for reload restore.
+/// Opening the client portal uses the normal login process.
+/// A stored CLIENT session is not applied when the lobby loads.
+bool shouldRestoreClientSessionOnLobbyOpen() => false;
+
+/// Decode a stored client session. Lobby open does not apply this result.
 /// Returns null when the token, username, profile, or CLIENT role is missing.
 Map<String, dynamic>? decodePersistedClientSession({
   String? token,
