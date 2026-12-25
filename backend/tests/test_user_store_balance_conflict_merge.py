@@ -30,3 +30,15 @@ def test_legitimately_spent_all_zero():
 
 def test_db_null_bridge_has_grant():
     assert merge_token_column(None, 10_000) == 10_000
+
+
+def test_upsert_stamps_json_token_balance_from_column_case():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "app" / "websocket" / "user_store.py"
+    text = src.read_text()
+    assert "'{token_balance}'" in text
+    assert "to_jsonb(" in text
+    assert "WHEN COALESCE(users.token_balance, 0) = 0" in text
+    # Spent column must win over a stale JSON 500000 preserved from profile_data.
+    assert merge_token_column(460430, 500000) == 460430

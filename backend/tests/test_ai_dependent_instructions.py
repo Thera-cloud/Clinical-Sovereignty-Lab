@@ -210,6 +210,24 @@ def test_joint_signin_plus_twenty_days_is_the_expiry():
     assert bad is None and unreadable == "unreadable"
 
 
+def test_live_link_fields_are_the_twenty_day_window():
+    expires, status = _ai.login_window_from_profile({
+        "profile_data": {
+            "ai_link_expires_at": "2027-01-11T21:43:20.694970+00:00",
+            "ai_link_renewed_at": "2026-12-22T21:43:20.694970+00:00",
+        }
+    })
+    assert status == "recorded"
+    assert expires is not None
+    assert expires.astimezone(timezone.utc).strftime("%Y-%m-%d") == "2027-01-11"
+    renewed, renewed_status = _ai.login_window_from_profile({
+        "ai_link_renewed_at": "2026-12-22T21:43:20.694970+00:00",
+    })
+    assert renewed_status == "recorded"
+    assert renewed is not None
+    assert renewed.astimezone(timezone.utc).strftime("%Y-%m-%d") == "2027-01-11"
+
+
 def test_recap_attach_skips_other_accounts_and_adds_facts_for_ai():
     result = {}
     asyncio.run(_ai.attach_login_facts(
@@ -232,7 +250,11 @@ def test_recap_attach_skips_other_accounts_and_adds_facts_for_ai():
                 "hardware_id": "AI_CLAUDE",
                 "name": "Claude",
                 "token_balance": 80,
-                "profile_data": {"ai_dependent": True, "ai_model": "claude"},
+                "profile_data": {
+                    "ai_dependent": True,
+                    "ai_model": "claude",
+                    "ai_link_expires_at": "2027-01-11T21:43:20+00:00",
+                },
             }
         return None
 
@@ -246,7 +268,8 @@ def test_recap_attach_skips_other_accounts_and_adds_facts_for_ai():
     assert facts["token_balance"] == 80
     assert facts["recent_usage"] == 40
     assert CLAUDE_ORDER not in str(facts)
-    assert "not recorded" in facts["login_window_fact"]
+    assert "not recorded" not in facts["login_window_fact"]
+    assert "America/Detroit" in facts["login_window_fact"]
 
 
 def test_ai_dependent_chat_blocks_web_search_and_keeps_sse_image_tags():

@@ -222,6 +222,9 @@ _EXCLUDE_PATTERNS = [
     r"\bscared? of\b.{0,10}\b{alias}\b",
     r"\bafraid of\b.{0,10}\b{alias}\b",
     r"\bnever (show|use|put)\b.{0,20}\b{alias}\b",
+    r"\b(please )?(don'?t|do not) (place|put|draw|include|add)\b.{0,80}\b{alias}\b",
+    r"\bshould never appear\b.{0,80}\b{alias}\b",
+    r"\bnever appear\b.{0,40}\b{alias}\b",
     r"\bplease (remove|take out|no)\b.{0,20}\b{alias}\b",
     r"\b{alias}\b.{0,20}\b(scares? me|terrifies? me|triggers? me|freaks? me out)\b",
 ]

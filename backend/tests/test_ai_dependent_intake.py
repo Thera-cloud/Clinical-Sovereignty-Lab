@@ -12,7 +12,11 @@ from app.services.ai_dependent import (
     is_not_applicable_answer,
     resolve_archetype_choice,
 )
-from app.sse.layer1_identity_forge import get_intake_prompt
+from app.sse.layer1_identity_forge import (
+    build_archetype_image_prompt,
+    get_intake_prompt,
+    visual_requests_no_human_face,
+)
 from app.services.intake_form_service import (
     get_client_intake,
     iter_identity_forge_pairs,
@@ -184,3 +188,20 @@ async def test_walkthrough_does_not_open_for_an_ai(monkeypatch):
         db_pool=object(),
     )
     assert out["handled"] is False
+
+
+def test_archetype_portrait_keeps_full_visual_and_no_human_face():
+    visual = (
+        "a figure made of warm light and ink, with no fixed face, "
+        "standing where a lantern path meets the open sky, "
+        "the cloth is dark and the edges stay unfinished, "
+        "the lantern is held low so the path can be seen without a human portrait"
+    )
+    assert len(visual) > 200
+    assert visual_requests_no_human_face(visual)
+    prompt = build_archetype_image_prompt(visual, "Lamplighter", ai_dependent=True)
+    assert visual in prompt
+    assert "no human face" in prompt
+    assert "figure without a human face" in prompt
+    short = build_archetype_image_prompt("a traveler in a dark coat", "explorer")
+    assert "no human face" not in short
