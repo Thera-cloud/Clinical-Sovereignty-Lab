@@ -349,18 +349,15 @@ async def gather_signals(db_pool: Any, user_id: str) -> EntrySignals:
                 sig.opens_with_chitchat = sum(1 for o in openers if _CHITCHAT_RE.match(o.strip())) >= max(2, len(openers) // 3)
             sig.habits = [k for k, c in habit_hits.most_common(3) if c >= 2]
 
-            # last substantive topic (longest user turn in the last 3 sessions)
+            # last substantive topic: the most recent spoken user turn, not the longest
             recent_sessions = list(seen_sessions)[-3:]
-            cand = [
-                r for r in rows
-                if (r["session_id"] or r["created_at"].date().isoformat()) in recent_sessions
-                and len(r["user_text"] or "") > 60
-                and _spoken_topic(r["user_text"] or "")
-            ]
-            if cand:
-                top = max(cand, key=lambda r: len(r["user_text"] or ""))
-                sig.last_topic = _spoken_topic(top["user_text"] or "")[:280]
-                sig.last_topic_at = top["created_at"].isoformat()
+            for r in rows:
+                sid = r["session_id"] or r["created_at"].date().isoformat()
+                spoken = _spoken_topic(r["user_text"] or "")
+                if sid in recent_sessions and len(r["user_text"] or "") > 60 and spoken:
+                    sig.last_topic = spoken[:280]
+                    sig.last_topic_at = r["created_at"].isoformat()
+                    break
 
         # ── mood / coherence from Nevedal metrics
         if u and u["id"]:

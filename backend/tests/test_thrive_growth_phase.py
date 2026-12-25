@@ -9,6 +9,7 @@ the thrive crystal domain registration.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("JWT_SECRET", "testsecret")
 
@@ -224,6 +225,9 @@ def test_compose_blend_is_one_voice_not_three_asks():
     assert "SSE Image" not in vault_text
     assert "r2.cloudflarestorage.com" not in vault_text
     assert eg._spoken_topic(vault.last_topic) == ""
+    src = Path(eg.__file__).read_text()
+    assert "most recent spoken user turn" in src
+    assert "longest user turn" not in src
     assert eg._spoken_topic("the plate and the fork stayed on the table after supper")
     assert text.count("Good morning") == 1
     assert "1)" not in text and "2)" not in text

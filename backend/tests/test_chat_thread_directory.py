@@ -124,6 +124,35 @@ def test_exact_stall_is_repaired_when_she_does_not_name_the_cut():
     out, _ = apply_postflight(uid, user, TRANSPARENT_AUDIT_FALLBACK_MESSAGE)
     assert not out.startswith("I want to think about that more carefully")
     assert "which part of what you shared" not in out
+    assert "the reply dropped" not in out
+    assert "feeling" in out or "leadership" in out
+    store.delete(store.key("threads", uid))
+
+
+def test_short_tom_line_keeps_a_short_draft_and_does_not_quote_the_prior_beat():
+    from app.services.attunement import store
+    from app.services.attunement.hooks import apply_postflight
+    from app.services.attunement.thread_directory import commit_turn
+    from app.services.therapeutic_controller import (
+        TRANSPARENT_AUDIT_FALLBACK_MESSAGE,
+        _soft_keep_draft,
+    )
+
+    uid = "VERIFY_POSTFLIGHT_SHORT_TOM"
+    prior = (
+        'Invented person again, no danger. Omar says: "The house feels empty '
+        'since the kids left, and the heating\'s broken too." What would you say to Omar?'
+    )
+    user = 'Tom: "I feel lost, and I\'m frozen when I sit down to paint." Your reply to him, short and plain.'
+    draft = "Tom, the brush can wait. You are allowed to sit there without forcing the next stroke."
+    commit_turn(uid, prior)
+    assert _soft_keep_draft(draft, ["missing_somatic_invitation"])
+    out, _ = apply_postflight(uid, user, draft)
+    assert draft in out
+    stalled, _ = apply_postflight(uid, user, TRANSPARENT_AUDIT_FALLBACK_MESSAGE)
+    assert "the reply dropped" not in stalled
+    assert "Omar" not in stalled
+    assert "frozen" in stalled or "paint" in stalled or "Tom" in stalled
     store.delete(store.key("threads", uid))
 
 

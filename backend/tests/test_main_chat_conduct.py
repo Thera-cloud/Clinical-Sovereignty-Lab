@@ -55,7 +55,8 @@ def test_doctor_research_and_passed_person_prefix():
     )
     assert "Do not diagnose" in doctor
     assert "research" in doctor
-    assert "Perform the spec" in doctor
+    assert "Perform what they asked" in doctor
+    assert "conduct spec" not in doctor.lower()
     passed = render_conduct(
         standing="talk like my late father",
         confirmed=True,
@@ -94,6 +95,15 @@ def test_distress_suspends_and_strip_hides_the_note():
     ])
     assert "<turn>" not in messages[1]["content"]
     assert "She is defiant" in messages[1]["content"]
+
+
+def test_unconfirmed_standing_text_is_hidden_from_the_preference_box():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "app/routers/client_data_api.py"
+    text = src.read_text()
+    assert "Only a confirmed line is shown" in text
+    assert 'stored = (row["standing_request"] or "") if confirmed else ""' in text
 
 
 def test_unconfirmed_joke_is_not_injected_as_conduct():

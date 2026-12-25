@@ -110,6 +110,28 @@ async def _recent_usage(conn, username: str) -> list:
     ]
 
 
+async def _usage_totals(conn, username: str) -> tuple[int, int]:
+    """Today and this month from the token ledger. Profile counters can stay at 0."""
+    row = await conn.fetchrow(
+        """
+        SELECT
+          COALESCE(SUM(ABS(amount)) FILTER (
+            WHERE created_at >= date_trunc('day', NOW())
+          ), 0) AS today,
+          COALESCE(SUM(ABS(amount)) FILTER (
+            WHERE created_at >= date_trunc('month', NOW())
+          ), 0) AS month
+        FROM token_transactions
+        WHERE username = $1
+          AND action IN ('deduct', 'usage')
+        """,
+        username,
+    )
+    if not row:
+        return 0, 0
+    return int(row["today"] or 0), int(row["month"] or 0)
+
+
 async def _dependents_for(conn, head: dict) -> list:
     hardware = str(head.get("hardware_id") or "")
     username = str(head.get("username") or "")
@@ -165,14 +187,20 @@ async def login_snapshot(request: Request):
         profile = _merged_row(row)
         if is_ai_dependent_profile(profile):
             recent = await _recent_usage(conn, row["username"])
-            view = login_recap(profile, recent, row)
+            today_used, month_used = await _usage_totals(conn, row["username"])
+            view = login_recap(
+                profile, recent, row, usage_today=today_used, usage_month=month_used
+            )
             view["enabled"] = True
             return view
         if is_head_of_household(profile):
             dependents = []
             for dep in await _dependents_for(conn, profile):
                 recent = await _recent_usage(conn, dep.get("username") or "")
-                item = login_recap(dep, recent, None)
+                today_used, month_used = await _usage_totals(conn, dep.get("username") or "")
+                item = login_recap(
+                    dep, recent, None, usage_today=today_used, usage_month=month_used
+                )
                 item["role"] = "ai_dependent"
                 dependents.append(item)
             if not dependents:

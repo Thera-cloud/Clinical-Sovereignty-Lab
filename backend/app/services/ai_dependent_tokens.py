@@ -253,6 +253,8 @@ def login_recap(
     raw: Any,
     recent: Optional[list] = None,
     row: Optional[Mapping[str, Any]] = None,
+    usage_today: Optional[int] = None,
+    usage_month: Optional[int] = None,
 ) -> dict:
     """Balance, recent usage, and Little Nate's warning for one AI dependent."""
     from app.services.ai_dependent_cadence import (
@@ -266,6 +268,8 @@ def login_recap(
     warning = nate_warning(balances["balance"])
     turns = cadence_view(profile)
     recent_rows = list(recent or [])[:8]
+    today_used = _int(profile.get("token_usage_today") if usage_today is None else usage_today)
+    month_used = _int(profile.get("token_usage_month") if usage_month is None else usage_month)
     lines = [
         f"You have {balances['balance']:,} tokens left in your own pool.",
         (
@@ -273,8 +277,8 @@ def login_recap(
             "I will not raise it."
         ),
         (
-            f"Today's usage is {_int(profile.get('token_usage_today')):,} tokens. "
-            f"This month is {_int(profile.get('token_usage_month')):,}."
+            f"Today's usage is {today_used:,} tokens. "
+            f"This month is {month_used:,}."
         ),
     ]
     if balances["purchased_token_balance"]:
@@ -300,8 +304,8 @@ def login_recap(
         "level": level,
         "nate_message": warning,
         "login_recap": " ".join(lines),
-        "usage_today": _int(profile.get("token_usage_today")),
-        "usage_month": _int(profile.get("token_usage_month")),
+        "usage_today": today_used,
+        "usage_month": month_used,
         "recent_usage": [
             {
                 "action": str(r.get("action") or ""),

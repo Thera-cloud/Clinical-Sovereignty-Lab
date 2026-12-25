@@ -1826,9 +1826,9 @@ def _retry_keeps_length(previous: str, retry: str) -> bool:
 
 
 def _soft_keep_draft(text: str, violations: list) -> bool:
-    """Keep a real answer of 240+ characters unless the miss is safety."""
+    """Keep a real answer, including a short one, unless the miss is safety."""
     body = (text or "").strip()
-    if len(body) < 240 or not violations:
+    if len(body) < 40 or not violations:
         return False
     return not _hard_must_replace(violations)
 
