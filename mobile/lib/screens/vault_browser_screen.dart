@@ -1222,26 +1222,32 @@ class _VaultItemCard extends StatelessWidget {
             Row(
               children: [
                 if (isImage && thumb != null && thumb.isNotEmpty)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: _vaultThumbnailIsVideo(thumb, item)
-                        ? Container(
+                  _vaultThumbnailIsVideo(thumb, item)
+                      ? Container(
+                          width: 32,
+                          height: 32,
+                          color: Colors.black87,
+                          alignment: Alignment.center,
+                          child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 22),
+                        )
+                      : IgnorePointer(
+                          child: SizedBox(
                             width: 32,
                             height: 32,
-                            color: Colors.black87,
-                            alignment: Alignment.center,
-                            child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 22),
-                          )
-                        : IgnorePointer(
                             child: Image.network(
                               thumb,
                               width: 32,
                               height: 32,
-                              fit: BoxFit.cover,
-                              webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                              fit: BoxFit.contain,
+                              webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                              errorBuilder: (_, __, ___) => const Icon(
+                                Icons.image,
+                                color: _VaultDesign.gold,
+                                size: 32,
+                              ),
                             ),
                           ),
-                  )
+                        )
                 else
                   Icon(isImage ? Icons.image : Icons.description, color: _VaultDesign.gold, size: 32),
                 const Spacer(),
@@ -1326,26 +1332,32 @@ class _VaultItemTile extends StatelessWidget {
 
     return ListTile(
       leading: (isImage && thumb != null && thumb.isNotEmpty)
-          ? ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: _vaultThumbnailIsVideo(thumb, item)
-                  ? Container(
+          ? _vaultThumbnailIsVideo(thumb, item)
+              ? Container(
+                  width: 48,
+                  height: 48,
+                  color: Colors.black87,
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 32),
+                )
+              : IgnorePointer(
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Image.network(
+                      thumb,
                       width: 48,
                       height: 48,
-                      color: Colors.black87,
-                      alignment: Alignment.center,
-                      child: const Icon(Icons.play_circle_filled, color: Colors.white70, size: 32),
-                    )
-                  : IgnorePointer(
-                      child: Image.network(
-                        thumb,
-                        width: 48,
-                        height: 48,
-                        fit: BoxFit.cover,
-                        webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                      fit: BoxFit.contain,
+                      webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                      errorBuilder: (_, __, ___) => const Icon(
+                        Icons.image,
+                        color: _VaultDesign.gold,
+                        size: 28,
                       ),
                     ),
-            )
+                  ),
+                )
           : Icon(isImage ? Icons.image : Icons.description, color: _VaultDesign.gold, size: 28),
       title: Text(
         name,

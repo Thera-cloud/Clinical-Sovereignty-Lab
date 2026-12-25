@@ -230,7 +230,6 @@ class VaultPreviewWindow extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: _PreviewDesign.border),
           ),
-          clipBehavior: Clip.antiAlias,
           child: url == null
               ? const Icon(
                   Icons.image,
@@ -240,7 +239,7 @@ class VaultPreviewWindow extends StatelessWidget {
               : Image.network(
                   url,
                   fit: BoxFit.contain,
-                  webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                  webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
                   errorBuilder: (_, __, ___) => const Icon(
                     Icons.broken_image_outlined,
                     color: _PreviewDesign.gold,

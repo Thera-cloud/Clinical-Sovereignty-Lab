@@ -55,26 +55,24 @@ class TheraPanelImage extends StatelessWidget {
           child: Stack(
             alignment: Alignment.bottomRight,
             children: [
-              ClipRRect(
-                borderRadius: borderRadius,
-                child: ColoredBox(
-                  color: Colors.black,
-                  child: IgnorePointer(
-                    child: Image.network(
-                      url,
-                      fit: BoxFit.cover,
+              ColoredBox(
+                color: Colors.black,
+                child: IgnorePointer(
+                  child: Image.network(
+                    url,
+                    fit: BoxFit.contain,
+                    height: height,
+                    width: double.infinity,
+                    // Flutter codec paints these R2 stills black on web.
+                    // Rounded clipping also hides the HTML image tag, so paint
+                    // the full JPEG with the browser image element.
+                    webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
+                    errorBuilder: (_, __, ___) => Container(
                       height: height,
-                      width: double.infinity,
-                      // Flutter codec paints these R2 stills black on web.
-                      // The HTML image tag paints the real JPEG.
-                      webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
-                      errorBuilder: (_, __, ___) => Container(
-                        height: height,
-                        color: Colors.black,
-                        alignment: Alignment.center,
-                        child: const Icon(Icons.broken_image_outlined,
-                            color: Color(0xFF8B7355), size: 40),
-                      ),
+                      color: Colors.black,
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.broken_image_outlined,
+                          color: Color(0xFF8B7355), size: 40),
                     ),
                   ),
                 ),

@@ -40,7 +40,13 @@ def test_chat_restores_scroll_after_panel_zoom():
     assert "Sit with the figures with me" not in ask
     vault = (REPO / "mobile/lib/screens/vault_browser_screen.dart").read_text()
     assert "theraGoDeeperAsk(" in vault
-    assert vault.count("WebHtmlElementStrategy.fallback") == 2
+    assert vault.count("WebHtmlElementStrategy.prefer") == 2
+    assert "WebHtmlElementStrategy.fallback" not in vault
+    preview = (REPO / "mobile/lib/widgets/vault_preview_window.dart").read_text()
+    assert "WebHtmlElementStrategy.prefer" in preview
+    widget = (REPO / "mobile/lib/widgets/thera_panel_image.dart").read_text()
+    assert "ClipRRect" not in widget
+    assert "BoxFit.contain" in widget
     assert "_scrollToBottom({bool instant = false})" in src
     assert "_scrollController.jumpTo(pos.maxScrollExtent)" in src
 
